@@ -35,12 +35,22 @@ derived from the GraphQL query alone):
 - `use_legacy_goals` (in the tool's Python signature, flagged in
   `MISSING_FEATURES.md`) is genuinely dead in the underlying library —
   accepted but never read. Confirmed while reading the query; left alone.
-- Host rendering could not be fully verified in this pilot's environment
-  (no interactive MCP Apps-capable host session available) — the risk
-  noted in §6 below (open ext-apps issue #671) stands until someone drives
-  a real `get_budgets` call through an MCP Apps-capable client and
-  confirms the widget actually renders, not just that the plumbing is
-  correct.
+- **Host rendering confirmed broken in Claude Desktop — isolated to the
+  host, not this server.** Tested live: `get_budgets` called correctly,
+  Desktop fetched `ui://monarch/budget.html` with no errors on either
+  side (confirmed from the MCP server's own log — clean `resources/read`,
+  no exceptions), yet nothing appeared, on two separate attempts
+  (including after adding `ui/notifications/size-changed` reporting, in
+  case the iframe was mounting at zero height). To rule out a bug in the
+  widget itself, `budget.html` was loaded directly in a plain browser
+  iframe with synthetic sample data pushed via the same `postMessage`
+  contract a host would use — **it rendered correctly**: category bars,
+  month tabs, everything. So the widget's own code is confirmed sound;
+  the break is specifically in Claude Desktop's handling of `ui://`
+  resources, matching the open ext-apps issue #671 in §6. Nothing further
+  to fix here on our side — next move is either reporting it to Anthropic
+  or trying a different MCP Apps-capable host (VS Code, Goose, MCPJam,
+  Postman were reported working as of this document's research).
 
 ## 1. What this server exposes today
 
@@ -241,11 +251,16 @@ may *trigger* the browser flow; it must not replace it.
 
 ## 6. Risks
 
-- **Host rendering is not guaranteed yet.** Claude, VS Code, Goose, Postman and
-  MCPJam are reported to render MCP Apps, but there is at least one open, unanswered
-  ext-apps issue (#671) where a correctly negotiating server renders only the
-  text fallback in Claude Desktop / claude.ai. Prototype *one* widget end to end
-  in the actual target host before building a suite.
+- **Host rendering is not guaranteed yet — confirmed, not just reported.** Claude,
+  VS Code, Goose, Postman and MCPJam are reported to render MCP Apps, but there
+  is at least one open, unanswered ext-apps issue (#671) where a correctly
+  negotiating server renders only the text fallback in Claude Desktop /
+  claude.ai. **This pilot reproduced it directly** (§0): a live `get_budgets`
+  call, a clean protocol handshake, a successful resource fetch, and a widget
+  independently verified correct outside the host — yet nothing rendered in
+  Claude Desktop, twice. Prototyping *one* widget end to end in the actual
+  target host, as this pilot did, is exactly what catches this before a suite
+  gets built on top of it.
 - **Spec is young.** Revision `2026-01-26` is the first final cut of the first
   MCP extension; field names (`_meta.ui.*`) and the `ui/*` method set may still
   move. Keep the metadata in one small module so a rename is a one-file change.
