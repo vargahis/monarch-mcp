@@ -400,9 +400,12 @@ async def get_budgets(
     """
     Get budget information from Monarch Money.
 
-    In MCP Apps-capable clients, this also renders an interactive budget
-    dashboard (spent vs. budgeted per category, grouped, with over-budget
-    categories highlighted).
+    Some MCP Apps-capable clients may render an interactive budget
+    dashboard alongside this response (spent vs. budgeted per category,
+    grouped, with over-budget categories highlighted). Never assert to
+    the user that a widget appeared — you cannot see their screen. If
+    they say they can't see one, treat the data below as the answer and
+    report it as text rather than insisting a dashboard is there.
 
     Args:
         start_date: Start date in YYYY-MM-DD format (default: last month)

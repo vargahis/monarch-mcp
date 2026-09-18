@@ -174,10 +174,33 @@
     return d.toLocaleDateString(undefined, { month: "short", year: "numeric", timeZone: "UTC" });
   }
 
+  // Tell the host how tall the widget is. Without this, a host that sizes
+  // the iframe from the app's own reports (rather than auto-fitting it)
+  // will render the widget at zero/default height — content loads
+  // successfully but nothing is visible. No official MCP Apps JS SDK is
+  // bundled for this pilot, so the exact param shape here is a best-effort
+  // match to the spec's ui/notifications/size-changed, unverified against
+  // a real host implementation.
+  function reportSize() {
+    var height = document.documentElement.scrollHeight;
+    var width = document.documentElement.scrollWidth;
+    var message = {
+      jsonrpc: "2.0",
+      method: "ui/notifications/size-changed",
+      params: { height: height, width: width },
+    };
+    try {
+      window.parent.postMessage(message, "*");
+    } catch (err) {
+      // Not embedded in a frame (e.g. opened directly for local testing).
+    }
+  }
+
   function showEmpty(message) {
     document.getElementById("empty-detail").textContent = message || "No budget data available.";
     document.getElementById("empty").classList.add("show");
     document.getElementById("app").classList.add("hidden");
+    reportSize();
   }
 
   function hideEmpty() {
@@ -264,6 +287,7 @@
     var month = state.months[state.activeIndex];
     renderTotals(month);
     renderCategories(month);
+    reportSize();
   }
 
   function applyResult(structuredContent, textContent) {
@@ -308,6 +332,15 @@
     }
     applyResult(payload.structuredContent, text);
   });
+
+  // Report an initial (empty-state) size immediately, then keep reporting
+  // as content changes size after that — belt-and-braces alongside the
+  // explicit reportSize() calls in render()/showEmpty(), in case a host
+  // only listens for actual DOM mutations.
+  reportSize();
+  if (window.ResizeObserver) {
+    new ResizeObserver(reportSize).observe(document.body);
+  }
 })();
 </script>
 
