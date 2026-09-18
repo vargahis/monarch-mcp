@@ -1,10 +1,46 @@
 # MCP Apps for the Monarch MCP Server — capability review and proposal
 
-Status: **proposal / investigation notes** (no implementation yet).
+Status: **one tool piloted** (`get_budgets`, read-only dashboard — see §0);
+the rest of this document is still proposal / investigation notes.
 Researched against MCP Apps spec revision `2026-01-26` (SEP-1865, extension
 `io.modelcontextprotocol/ui`).
 
 ---
+
+## 0. Pilot: the budget dashboard
+
+Built end-to-end rather than committing to the 44-tool refactor below on
+spec — `src/monarch_mcp/budgets.py` (Pydantic response models +
+`normalize_budgets`), `src/monarch_mcp/ui/budget.html` (the widget), and
+`get_budgets`'s `_meta.ui.resourceUri` wiring in `server.py`.
+
+**What it settled empirically** (pulled from a real account rather than
+derived from the GraphQL query alone):
+
+- Raw `get_budgets` response for its default 3-month range: **108,710
+  characters**. A curated shape — categories joined to their names/groups,
+  `__typename` noise dropped, totals flattened, **no categories or months
+  dropped** — comes to **15,789 characters: a 6.9× reduction**, with zero
+  information loss. This is the number to cite for the full 44-tool
+  refactor instead of guessing at the payload-size argument.
+- `get_budgets`'s two error paths don't naturally end up the same shape.
+  The in-tool validation guard (mismatched dates) now returns a proper
+  `BudgetResult(months=[], error="...")`. The decorator-level path
+  (`_handle_mcp_errors`, unchanged) still returns a bare string on an
+  unexpected exception — shipped as a deliberate, documented seam
+  (`output_schema=None` keeps it from crashing), not resolved. **This is
+  the concrete version of the "should every tool's error path become
+  structured?" question** the full refactor has to answer — worth
+  resolving there once, not per-tool.
+- `use_legacy_goals` (in the tool's Python signature, flagged in
+  `MISSING_FEATURES.md`) is genuinely dead in the underlying library —
+  accepted but never read. Confirmed while reading the query; left alone.
+- Host rendering could not be fully verified in this pilot's environment
+  (no interactive MCP Apps-capable host session available) — the risk
+  noted in §6 below (open ext-apps issue #671) stands until someone drives
+  a real `get_budgets` call through an MCP Apps-capable client and
+  confirms the widget actually renders, not just that the plumbing is
+  correct.
 
 ## 1. What this server exposes today
 
@@ -99,13 +135,13 @@ This is the single largest ergonomic win available and the best showcase for
 not by the model.
 
 **2. Budget dashboard with inline editing** (`get_budgets` + `set_budget_amount`)
-`get_budgets` is the heaviest read in the server and the least readable as JSON.
-Render progress bars per category group (spent / budgeted / remaining, over-budget
-highlighted), with an editable amount field writing back through
-`set_budget_amount` (`apply_to_future` as a checkbox — a flag users routinely get
-wrong when it is buried in a tool call). Pair it with a short text summary for
-the model: "7 of 31 categories over budget; $412 net over." Context cost drops by
-an order of magnitude while the user gets *more* detail, not less.
+**Piloted, read-only, §0.** `get_budgets` is the heaviest read in the server and
+the least readable as JSON — the pilot measured a 6.9× reduction just from
+curating the shape (no data dropped). Progress bars per category, grouped, with
+over-budget highlighted, are shipped. Not yet built: write-back through
+`set_budget_amount` from the widget (`apply_to_future` as a checkbox — a flag
+users routinely get wrong when it is buried in a tool call) — that stays the
+natural next step once the read-only pilot has been driven through a real host.
 
 **3. Cashflow & net-worth charts** (`get_cashflow`, `get_cashflow_summary`,
 `get_aggregate_snapshots`, `get_account_snapshots_by_type`, `get_credit_history`)
@@ -218,10 +254,10 @@ may *trigger* the browser flow; it must not replace it.
 
 ## 7. Suggested sequencing
 
-1. **Spike**: one `ui://` resource + one tool (`get_budgets` → dashboard,
-   read-only), verified in a real host. Proves the plumbing and the rendering
-   risk in one step.
-2. **Budget dashboard** with `set_budget_amount` write-back behind `tools/list`
+1. **Spike — done, §0**: one `ui://` resource + one tool (`get_budgets` →
+   dashboard, read-only). Plumbing confirmed; **rendering in a real MCP
+   Apps-capable host is still unverified** — do that before starting step 2.
+2. **Budget dashboard**: add `set_budget_amount` write-back behind `tools/list`
    discovery.
 3. **Review queue** with app-only write tools.
 4. **Chart widget** reused across the cashflow / net-worth / credit tools.

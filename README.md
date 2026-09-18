@@ -209,7 +209,7 @@ Create a tag called "Business Expenses" in red
 | `update_transaction_rule` | Update a rule by id; merges overrides onto the current rule (handles Monarch's REPLACE semantics) | write |
 | `delete_transaction_rule` | Delete a rule by ID | write |
 | **Budgets & Cashflow** | | |
-| `get_budgets` | Get budget information | read |
+| `get_budgets` | Get budget information (spent/budgeted/remaining per category, by month). In MCP Apps-capable clients, also renders an interactive budget dashboard | read |
 | `get_cashflow` | Get cashflow analysis | read |
 | `get_cashflow_summary` | Get cashflow summary | read |
 | `set_budget_amount` | Set budget for category | write |

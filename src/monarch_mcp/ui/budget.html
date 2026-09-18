@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Budget</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --panel: #f6f7f9;
+    --border: #e2e5ea;
+    --text: #1a1d23;
+    --text-soft: #5b6270;
+    --text-faint: #8890a0;
+    --accent: #2f6f4f;
+    --over: #b3432b;
+    --over-bg: #fbe9e5;
+    --bar-track: #e6e8ec;
+    --bar-fill: #2f6f4f;
+    --bar-fill-over: #b3432b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16181d;
+      --panel: #1e2128;
+      --border: #2c303a;
+      --text: #e8eaee;
+      --text-soft: #a6adba;
+      --text-faint: #767d8c;
+      --accent: #5fbf8c;
+      --over: #e58671;
+      --over-bg: #3a2420;
+      --bar-track: #2c303a;
+      --bar-fill: #5fbf8c;
+      --bar-fill-over: #e58671;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  body { padding: 14px 16px 20px; }
+  .tabular { font-variant-numeric: tabular-nums; }
+
+  header { margin-bottom: 12px; }
+  .months {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+  }
+  .months button {
+    font: inherit;
+    font-weight: 600;
+    font-size: 12.5px;
+    padding: 5px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text-soft);
+    cursor: pointer;
+  }
+  .months button[aria-selected="true"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  .totals {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .totals .stat {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .totals .stat .label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: var(--text-faint);
+    margin-bottom: 3px;
+  }
+  .totals .stat .value { font-size: 15px; font-weight: 650; }
+  .totals .stat .value.over { color: var(--over); }
+
+  .group-name {
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+    color: var(--text-faint);
+    margin: 16px 0 6px;
+  }
+  .group-name:first-of-type { margin-top: 0; }
+
+  .row { padding: 7px 0; border-bottom: 1px solid var(--border); }
+  .row:last-child { border-bottom: none; }
+  .row-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  .row-name { font-weight: 550; overflow-wrap: anywhere; }
+  .row-amounts { color: var(--text-soft); white-space: nowrap; font-size: 12.5px; }
+  .row-amounts .over { color: var(--over); font-weight: 650; }
+
+  .bar-track {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--bar-track);
+    overflow: hidden;
+  }
+  .bar-fill { height: 100%; background: var(--bar-fill); border-radius: 3px; }
+  .bar-fill.over { background: var(--bar-fill-over); }
+
+  .remaining { font-size: 11.5px; color: var(--text-faint); margin-top: 3px; }
+  .remaining.over { color: var(--over); }
+
+  .empty {
+    display: none;
+    text-align: center;
+    padding: 32px 12px;
+    color: var(--text-soft);
+  }
+  .empty.show { display: block; }
+  .empty .headline { font-weight: 600; color: var(--text); margin-bottom: 4px; }
+
+  #app.hidden { display: none; }
+</style>
+</head>
+<body>
+
+<div class="empty" id="empty">
+  <div class="headline">Couldn't load your budget</div>
+  <div id="empty-detail">Waiting for data…</div>
+</div>
+
+<div id="app" class="hidden">
+  <header>
+    <div class="months" id="months" role="tablist" aria-label="Month"></div>
+    <div class="totals" id="totals"></div>
+  </header>
+  <div id="categories"></div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var state = { months: [], activeIndex: 0 };
+
+  function fmt(n) {
+    var v = typeof n === "number" ? n : 0;
+    var sign = v < 0 ? "-" : "";
+    return sign + "$" + Math.abs(v).toLocaleString(undefined, {
+      minimumFractionDigits: 0, maximumFractionDigits: 0
+    });
+  }
+
+  function monthLabel(iso) {
+    // "2026-09-01" -> "Sep 2026", parsed as UTC to avoid TZ off-by-one.
+    var d = new Date(iso + "T00:00:00Z");
+    return d.toLocaleDateString(undefined, { month: "short", year: "numeric", timeZone: "UTC" });
+  }
+
+  function showEmpty(message) {
+    document.getElementById("empty-detail").textContent = message || "No budget data available.";
+    document.getElementById("empty").classList.add("show");
+    document.getElementById("app").classList.add("hidden");
+  }
+
+  function hideEmpty() {
+    document.getElementById("empty").classList.remove("show");
+    document.getElementById("app").classList.remove("hidden");
+  }
+
+  function renderTabs() {
+    var el = document.getElementById("months");
+    el.innerHTML = "";
+    state.months.forEach(function (m, i) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = monthLabel(m.month);
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", i === state.activeIndex ? "true" : "false");
+      btn.addEventListener("click", function () {
+        state.activeIndex = i;
+        render();
+      });
+      el.appendChild(btn);
+    });
+  }
+
+  function renderTotals(month) {
+    var el = document.getElementById("totals");
+    var expOver = month.expenses_actual > month.expenses_planned;
+    el.innerHTML =
+      '<div class="stat"><div class="label">Income</div>' +
+      '<div class="value tabular">' + fmt(month.income_actual) + ' <span style="color:var(--text-faint);font-weight:400">of ' + fmt(month.income_planned) + '</span></div></div>' +
+      '<div class="stat"><div class="label">Expenses</div>' +
+      '<div class="value tabular' + (expOver ? ' over' : '') + '">' + fmt(month.expenses_actual) + ' <span style="color:var(--text-faint);font-weight:400">of ' + fmt(month.expenses_planned) + '</span></div></div>';
+  }
+
+  function renderCategories(month) {
+    var el = document.getElementById("categories");
+    el.innerHTML = "";
+    if (!month.categories.length) {
+      el.innerHTML = '<div class="remaining">No categories for this month.</div>';
+      return;
+    }
+
+    var lastGroup = null;
+    month.categories.forEach(function (cat) {
+      if (cat.group !== lastGroup) {
+        var h = document.createElement("div");
+        h.className = "group-name";
+        h.textContent = cat.group;
+        el.appendChild(h);
+        lastGroup = cat.group;
+      }
+
+      var over = cat.budgeted > 0 && cat.spent > cat.budgeted;
+      var pct = cat.budgeted > 0 ? Math.min(100, (cat.spent / cat.budgeted) * 100) : (cat.spent > 0 ? 100 : 0);
+
+      var row = document.createElement("div");
+      row.className = "row";
+      row.innerHTML =
+        '<div class="row-top">' +
+          '<span class="row-name">' + escapeHtml(cat.name) + '</span>' +
+          '<span class="row-amounts tabular"><span class="' + (over ? 'over' : '') + '">' + fmt(cat.spent) + '</span> / ' + fmt(cat.budgeted) + '</span>' +
+        '</div>' +
+        '<div class="bar-track"><div class="bar-fill' + (over ? ' over' : '') + '" style="width:' + pct + '%"></div></div>' +
+        '<div class="remaining tabular' + (over ? ' over' : '') + '">' +
+          (over ? 'over by ' + fmt(cat.spent - cat.budgeted) : fmt(cat.remaining) + ' remaining') +
+        '</div>';
+      el.appendChild(row);
+    });
+  }
+
+  function escapeHtml(s) {
+    var d = document.createElement("div");
+    d.textContent = s == null ? "" : String(s);
+    return d.innerHTML;
+  }
+
+  function render() {
+    if (!state.months.length) {
+      showEmpty("No months in range.");
+      return;
+    }
+    hideEmpty();
+    renderTabs();
+    var month = state.months[state.activeIndex];
+    renderTotals(month);
+    renderCategories(month);
+  }
+
+  function applyResult(structuredContent, textContent) {
+    if (structuredContent && Array.isArray(structuredContent.months)) {
+      if (structuredContent.error) {
+        showEmpty(structuredContent.error);
+        return;
+      }
+      state.months = structuredContent.months;
+      // Default to the middle month when 3 are present (the tool's own
+      // "last month / this month / next month" default range) so the
+      // widget opens on the current calendar month, not last month.
+      state.activeIndex = state.months.length === 3 ? 1 : 0;
+      render();
+      return;
+    }
+    // No structuredContent — the tool hit its decorator-level error path
+    // and returned a plain string. Surface it as-is.
+    showEmpty(textContent || "The budget tool returned an unexpected response.");
+  }
+
+  // The host delivers the tool result over postMessage. Two shapes are
+  // handled defensively since this pilot has no bundled MCP Apps SDK to
+  // normalize them: the ext-apps notification shape
+  // ({method: "ui/notifications/tool-result", params: {...}}) and the
+  // simpler {result: {...}} shape some hosts use.
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (!data) return;
+    var payload = null;
+    if (data.method === "ui/notifications/tool-result" && data.params) {
+      payload = data.params;
+    } else if (data.result) {
+      payload = data.result;
+    }
+    if (!payload) return;
+
+    var text = payload.content && payload.content[0] && payload.content[0].text;
+    if (payload.isError) {
+      showEmpty(text || "Something went wrong loading your budget.");
+      return;
+    }
+    applyResult(payload.structuredContent, text);
+  });
+})();
+</script>
+
+</body>
+</html>

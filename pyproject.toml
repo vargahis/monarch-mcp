@@ -50,6 +50,9 @@ monarch-mcp = "monarch_mcp.server:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+monarch_mcp = ["ui/*.html"]
+
 [tool.setuptools_scm]
 fallback_version = "0.0.0"
 

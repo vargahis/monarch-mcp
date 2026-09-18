@@ -3,6 +3,7 @@
 
 import argparse
 import functools
+import importlib.resources
 import inspect
 import json
 import logging
@@ -30,6 +31,7 @@ from monarch_mcp.transaction_rules import (
     normalize_rule,
     rule_to_update_input,
 )
+from monarch_mcp.budgets import BudgetResult, normalize_budgets
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -378,15 +380,29 @@ async def get_transactions(  # pylint: disable=too-many-arguments,too-many-posit
     return json.dumps(transaction_list, separators=(",", ":"), default=str)
 
 
-@mcp.tool()
+# ── MCP Apps: UI resources ──────────────────────────────────────────────
+
+@mcp.resource("ui://monarch/budget.html", mime_type="text/html;profile=mcp-app")
+def get_budget_widget_html() -> str:
+    """Serve the read-only budget dashboard for MCP Apps-capable hosts."""
+    return (
+        importlib.resources.files("monarch_mcp") / "ui" / "budget.html"
+    ).read_text(encoding="utf-8")
+
+
+@mcp.tool(meta={"ui": {"resourceUri": "ui://monarch/budget.html"}}, output_schema=None)
 @_handle_mcp_errors("getting budgets")
 async def get_budgets(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     use_v2_goals: bool = True,
-) -> str:
+) -> BudgetResult:
     """
     Get budget information from Monarch Money.
+
+    In MCP Apps-capable clients, this also renders an interactive budget
+    dashboard (spent vs. budgeted per category, grouped, with over-budget
+    categories highlighted).
 
     Args:
         start_date: Start date in YYYY-MM-DD format (default: last month)
@@ -394,9 +410,9 @@ async def get_budgets(
         use_v2_goals: Whether to use v2 goals format (default: True)
     """
     if bool(start_date) != bool(end_date):
-        return json.dumps(
-            {"error": "Both start_date and end_date are required when filtering by date."},
-            indent=2,
+        return BudgetResult(
+            months=[],
+            error="Both start_date and end_date are required when filtering by date.",
         )
 
     async def _get_budgets():
@@ -410,7 +426,7 @@ async def get_budgets(
 
     budgets = await with_auth_recovery(_get_budgets())
 
-    return json.dumps(budgets, indent=2, default=str)
+    return normalize_budgets(budgets)
 
 
 @mcp.tool()

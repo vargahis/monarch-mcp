@@ -7,6 +7,10 @@
 
 ---
 
+> **Note:** `get_budgets` also declares an MCP Apps UI resource (an
+> interactive budget dashboard). You cannot click a widget — skip verifying
+> it; just call the tool as usual and judge the response below.
+
 ## Test 4.1 — get_budgets: Both Dates (Jan 2025)
 
 **Tool call:**
@@ -14,9 +18,9 @@
 get_budgets(start_date = "2025-01-01", end_date = "2025-01-31")
 ```
 
-**Expected:** A dict containing budget data. Look for a key like `budgetData`, `budget`, or similar structured response.
+**Expected:** A dict with a `months` key (a list) and an `error` key (`null` on success). Each entry in `months` has `month`, `income_planned`, `income_actual`, `expenses_planned`, `expenses_actual`, and a `categories` list; each category has `id`, `name`, `group`, `budgeted`, `spent`, `remaining`.
 
-**Validation:** Response is a dict/structured object (not an error string). Contains budget-related keys.
+**Validation:** `error` is `null`. `months` is non-empty and every month falls within January 2025.
 
 **Cleanup:** None.
 
@@ -29,9 +33,9 @@ get_budgets(start_date = "2025-01-01", end_date = "2025-01-31")
 get_budgets()
 ```
 
-**Expected:** A non-empty dict with budget data using the tool's default date range.
+**Expected:** Same shape as 4.1, using the tool's default date range (spans last/this/next month — so `months` will typically have 3 entries).
 
-**Validation:** Response is a dict/structured object (not an error string). Non-empty.
+**Validation:** `error` is `null`. `months` is non-empty.
 
 **Cleanup:** None.
 
@@ -44,9 +48,9 @@ get_budgets()
 get_budgets(start_date = "2025-01-01")
 ```
 
-**Expected:** An error message indicating both dates are required.
+**Expected:** The same `{months, error}` shape, but `months` is empty and `error` explains both dates are required.
 
-**Validation:** Response is a string containing "both" or "required" or "end_date" (case-insensitive).
+**Validation:** `months` is `[]`. `error` contains "both" (case-insensitive).
 
 **Cleanup:** None.
 
@@ -59,9 +63,9 @@ get_budgets(start_date = "2025-01-01")
 get_budgets(start_date = "2030-01-01", end_date = "2030-12-31")
 ```
 
-**Expected:** A dict response, possibly with empty/zero budget data. Should not crash.
+**Expected:** The same `{months, error}` shape, possibly with an empty `months` list or categories at zero. Should not crash.
 
-**Validation:** Response is a dict/structured object (not an error string). No crash.
+**Validation:** `error` is `null`. No crash.
 
 **Cleanup:** None.
 
