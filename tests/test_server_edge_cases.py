@@ -101,6 +101,7 @@ async def test_check_auth_with_env_email(mcp_client, monkeypatch):
 
 async def test_check_auth_exception(mcp_client):
     with patch("monarch_mcp.server.secure_session") as mock_ss:
+        mock_ss.load_cookies.return_value = None
         mock_ss.load_token.side_effect = RuntimeError("boom")
         result = (await mcp_client.call_tool("check_auth_status")).content[0].text
 
@@ -122,6 +123,7 @@ async def test_debug_session_no_token(mcp_client):
 
 async def test_debug_session_exception(mcp_client):
     with patch("monarch_mcp.server.secure_session") as mock_ss:
+        mock_ss.load_cookies.return_value = None
         mock_ss.load_token.side_effect = RuntimeError("keyring busted")
         result = (await mcp_client.call_tool("debug_session_loading")).content[0].text
 
@@ -183,11 +185,11 @@ async def test_update_transaction_clear_goal_conflict(mcp_write_client, mock_mon
 # ===================================================================
 
 
-async def test_refresh_accounts_empty(mcp_client, mock_monarch_client):
+async def test_refresh_accounts_empty(mcp_write_client, mock_monarch_client):
     mock_monarch_client.get_accounts.return_value = {"accounts": []}
 
     result = json.loads(
-        (await mcp_client.call_tool("refresh_accounts")).content[0].text
+        (await mcp_write_client.call_tool("refresh_accounts")).content[0].text
     )
 
     assert "error" in result
