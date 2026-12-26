@@ -216,24 +216,6 @@ Create a tag called "Business Expenses" in red
 | `get_subscription_details` | Get subscription status | read |
 | `get_credit_history` | Get credit score history | read |
 
-### Updating many items in one call
-
-`update_transaction`, `delete_transaction` and `set_budget_amount` take a list of up to 100 items, so
-an assistant can, for example, recategorize 30 transactions with a single tool call:
-
-```json
-{"updates": [
-  {"transaction_id": "1", "category_id": "10"},
-  {"transaction_id": "2", "category_id": "20", "tag_ids": ["30"]}
-]}
-```
-
-If some items fail, the rest are still saved, and the response names each failed item and the reason.
-
-> **Breaking change:** these tools previously took a single item and returned Monarch's raw response.
-> `set_transaction_tags` was removed; use `tag_ids` on `update_transaction` instead. If you have
-> pre-approved `delete_transaction` in your client, that approval now covers up to 100 deletions per call.
-
 ## Testing
 
 This project has two complementary test surfaces:
