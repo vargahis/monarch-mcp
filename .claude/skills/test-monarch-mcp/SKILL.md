@@ -144,7 +144,7 @@ The state file is `mcp-test-state.json` in the project root.
    - "Clean up and start fresh?"
    - "Clean up only?"
 4. **Found with `status: "cleanup_needed"`** → Dispatch the cleanup subagent with the stored IDs and
-   `original_values`, then delete the state file.
+   `original_values` and `original_budget`, then delete the state file.
 5. **Found with `status: "completed"`** → Show previous results summary, ask: "Run again?" If yes,
    delete state file and start fresh.
 
@@ -170,7 +170,8 @@ The state file is `mcp-test-state.json` in the project root.
       "category_id": "",
       "hide_from_reports": false,
       "needs_review": false
-    }
+    },
+    "original_budget": { "category_id": "", "month": "", "amount": 0 }
   },
   "created_resources": {
     "transactions": [],
@@ -188,13 +189,14 @@ The state file is `mcp-test-state.json` in the project root.
 }
 ```
 
-In **read-only mode**, `summary.total` is `58` and `original_values` is omitted (no mutations happen).
+In **read-only mode**, `summary.total` is `58`, and `original_values` and `original_budget` are omitted
+(no mutations happen).
 In **write-enabled mode**, `summary.total` is `111`.
 
 ### Update Cadence
 
 - **Write** the state file after the discovery subagent returns (discovery IDs and, in write mode,
-  `original_values` are now logged; `status: "in_progress"`, `last_completed_phase: 0`).
+  `original_values` and `original_budget` are now logged; `status: "in_progress"`, `last_completed_phase: 0`).
 - **After each phase subagent returns:** merge its reported `created_resources` into the state file,
   append its `results`, bump `last_completed_phase`, and update `summary` counts.
 - Set `status: "completed"` after the cleanup subagent succeeds, then **delete** the state file.
@@ -301,7 +303,13 @@ The discovery subagent must:
    and record `original_values`: `merchant` (or `merchant_name`), `notes`, `amount`, `date`,
    `category_id`, `hide_from_reports`, `needs_review`. These are used to revert the transaction during
    cleanup.
-4. Return only:
+4. **Write mode only:** call `mcp__monarch-mcp__get_budgets(start_date=<first day of this month>,
+   end_date=<last day of this month>)`. In `budgetData.monthlyAmountsByCategory`, find
+   `{valid_category_id}` (or, if absent, the first category listed) and record `original_budget`: its
+   `category_id`, `month` (YYYY-MM-DD) and `amount` (`plannedCashFlowAmount`, exactly as returned).
+   Set `original_budget` to null if no category has a numeric amount. It is used to restore the budget
+   that test 4.9 changes.
+5. Return only:
 
 ```json
 {
@@ -309,7 +317,8 @@ The discovery subagent must:
   "investment_account_id": "..." ,
   "test_transaction_id": "...",
   "valid_category_id": "...",
-  "original_values": { "...": "... (write mode only)" }
+  "original_values": { "...": "... (write mode only)" },
+  "original_budget": { "category_id": "...", "month": "...", "amount": 0 }
 }
 ```
 
@@ -353,7 +362,7 @@ in the state file, then delete `mcp-test-state.json`.
 ### Write mode
 
 **This phase ALWAYS runs**, even if earlier phases failed or were skipped. Dispatch a **cleanup
-subagent**, passing it `test_transaction_id`, `original_values`, and the merged `created_resources`
+subagent**, passing it `test_transaction_id`, `original_values`, `original_budget`, and the merged `created_resources`
 lists. The cleanup subagent must perform all steps below and return a compact summary.
 
 #### Step 1: Revert the test transaction and remove its tags
@@ -378,13 +387,25 @@ update_transaction(updates = [{
 > transmit the empty string that the legacy `notes=""` path requires). (Same for an unlinked
 > goal: pass `clear_goal=true`.)
 
-#### Step 2: Delete tracked resources
+#### Step 2: Restore the budget
+
+Test 4.9 restores the budget itself. Repeat it here in case that phase was interrupted (skip if
+`original_budget` is null):
+
+```
+set_budget_amount(
+  budgets    = [{category_id: {original_budget.category_id}, amount: {original_budget.amount}}],
+  start_date = {original_budget.month}
+)
+```
+
+#### Step 3: Delete tracked resources
 
 For each ID in the merged `created_resources`, delete it (continue on failure, log each):
 `delete_transaction` (all transaction IDs in one call), `delete_transaction_tag`,
 `delete_transaction_category`, `delete_account`.
 
-#### Step 3: Name-prefix straggler sweep (backstop)
+#### Step 4: Name-prefix straggler sweep (backstop)
 
 Catch anything a subagent created but failed to report or delete. The distinctive `MCP-Test-` prefix
 (Monarch lowercases rule criteria, so rules appear as `mcp-test`) makes this safe:
@@ -401,12 +422,12 @@ Catch anything a subagent created but failed to report or delete. The distinctiv
 
 Continue on failure; log each deletion.
 
-#### Step 4: Verify
+#### Step 5: Verify
 
 Re-query `get_transaction_tags()` and `get_transaction_rules()`; confirm no `MCP-Test-` / `mcp-test`
-residue. Report any remaining items so the orchestrator can warn the user.
+residue. Confirm with `get_budgets` that the budget matches `original_budget`. Report any remaining items so the orchestrator can warn the user.
 
-#### Step 5: Return
+#### Step 6: Return
 
 The cleanup subagent returns a compact summary:
 
@@ -511,6 +532,7 @@ into the reference-file test bodies):
 | `{investment_account_id}` | `discovery.investment_account_id` |
 | `{test_transaction_id}` | `discovery.test_transaction_id` |
 | `{valid_category_id}` | `discovery.valid_category_id` |
+| `{original_budget}` | `discovery.original_budget` (write mode only; may be null) |
 | `{created_tag_id}` | ID returned from the phase's most recent `create_transaction_tag` call (tracked inside the subagent) |
 | `{created_txn_id}` | ID returned from the phase's most recent `create_transaction` call (tracked inside the subagent) |
 | `{recurring_merchant_id}` | `merchant_id` returned by `find_merchant_id_by_name` in Phase 14.1 (tracked inside the subagent) |
