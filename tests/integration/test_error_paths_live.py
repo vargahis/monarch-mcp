@@ -13,8 +13,9 @@ pytestmark = pytest.mark.integration
 _BAD = "invalid-id-000000000000"
 
 _CASES = [
-    ("update_transaction", {"transaction_id": _BAD, "notes": "MCP-Test"}),
-    ("delete_transaction", {"transaction_id": _BAD}),
+    ("update_transaction", {"updates": [{"transaction_id": _BAD, "notes": "MCP-Test"}]}),
+    ("delete_transaction", {"transaction_ids": [_BAD]}),
+    ("set_budget_amount", {"budgets": [{"category_id": _BAD, "amount": 1}]}),
     ("get_transaction_details", {"transaction_id": _BAD}),
     ("get_transaction_splits", {"transaction_id": _BAD}),
     ("delete_transaction_tag", {"tag_id": _BAD}),

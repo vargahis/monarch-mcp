@@ -9,16 +9,26 @@ import logging
 import os
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
 from dotenv import load_dotenv
 from fastmcp import FastMCP
 from gql import gql
 from gql.transport.exceptions import TransportServerError, TransportQueryError, TransportError
 from monarchmoney import MonarchMoney
+from pydantic import Field
 
 from monarch_mcp.secure_session import secure_session
 from monarch_mcp.auth_server import trigger_auth_flow, with_auth_recovery
+from monarch_mcp.bulk import (
+    MAX_BATCH_SIZE,
+    BudgetAmount,
+    NonEmptyStr,
+    TransactionUpdate,
+    apply_transaction_update,
+    find_duplicates,
+    run_bulk,
+)
 from monarch_mcp.transaction_rules import (
     CREATE_RULE_MUTATION,
     DELETE_RULE_MUTATION,
@@ -115,6 +125,14 @@ def _handle_mcp_errors(operation: str):
                 return _format_mcp_error(operation, exc)
         return sync_wrapper
     return decorator
+
+
+def _duplicate_error(kind: str, duplicates: List[str]) -> str:
+    """Build the error returned when a batch lists the same item twice."""
+    return json.dumps(
+        {"error": f"Repeated {kind}: {', '.join(duplicates)}. List each one only once."},
+        indent=2,
+    )
 
 
 # ── Client helpers ─────────────────────────────────────────────────────
@@ -508,100 +526,79 @@ async def create_transaction(  # pylint: disable=too-many-arguments,too-many-pos
 
 
 @mcp.tool(enabled=_WRITE_ENABLED)
-@_handle_mcp_errors("updating transaction")
-async def update_transaction(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    transaction_id: str,
-    category_id: Optional[str] = None,
-    merchant_name: Optional[str] = None,
-    goal_id: Optional[str] = None,
-    amount: Optional[float] = None,
-    date: Optional[str] = None,
-    hide_from_reports: Optional[bool] = None,
-    needs_review: Optional[bool] = None,
-    notes: Optional[str] = None,
-    clear_notes: bool = False,
-    clear_goal: bool = False,
+@_handle_mcp_errors("updating transactions")
+async def update_transaction(
+    updates: Annotated[
+        List[TransactionUpdate], Field(min_length=1, max_length=MAX_BATCH_SIZE)
+    ],
 ) -> str:
     """
-    Update an existing transaction in Monarch Money.
+    Update one or more transactions, each with its own changes.
 
-    Clearing fields: omitting a field (or passing null) leaves it unchanged.
-    To *clear* the notes, pass ``clear_notes=true``; to *unlink* the goal, pass
-    ``clear_goal=true``. (Passing ``notes=""`` / ``goal_id=""`` also clears, but
-    some clients cannot transmit an empty string — prefer the flags.) ``clear_notes``
-    and ``notes`` are mutually exclusive, as are ``clear_goal`` and ``goal_id``.
+    Put ALL the changes you want to make in a single call instead of calling
+    this once per transaction. Example, giving two transactions different
+    categories: ``updates=[{"transaction_id": "1", "category_id": "10"},
+    {"transaction_id": "2", "category_id": "20", "tag_ids": ["30"]}]``.
+
+    Omitted (or null) fields stay unchanged. Use ``clear_notes`` / ``clear_goal``
+    to clear those fields. ``tag_ids`` replaces all existing tags, so include the
+    tags you want to keep.
+
+    Returns counts plus a ``failures`` list naming each transaction that failed
+    and why. The others are still saved, so retry only the failed ones.
 
     Args:
-        transaction_id: The ID of the transaction to update
-        category_id: New category ID
-        merchant_name: New merchant name
-        goal_id: Goal ID to associate with the transaction (use clear_goal to unlink)
-        amount: New transaction amount
-        date: New transaction date in YYYY-MM-DD format
-        hide_from_reports: Whether to hide the transaction from reports
-        needs_review: Whether the transaction needs review
-        notes: New transaction notes (use clear_notes to clear; null = unchanged)
-        clear_notes: Clear the existing notes. Cannot be combined with notes.
-        clear_goal: Unlink the existing goal. Cannot be combined with goal_id.
+        updates: One entry per transaction (at most 100, no repeated IDs)
     """
+    duplicates = find_duplicates([update.transaction_id for update in updates])
+    if duplicates:
+        return _duplicate_error("transaction IDs", duplicates)
 
-    if clear_notes and notes:
-        return json.dumps(
-            {"error": "Pass either notes (to set) or clear_notes=true (to clear), not both."},
-            indent=2,
-        )
-    if clear_goal and goal_id:
-        return json.dumps(
-            {"error": "Pass either goal_id (to set) or clear_goal=true (to unlink), not both."},
-            indent=2,
-        )
-
-    async def _update_transaction():
+    async def _update_transactions():
         client = await _get_monarch_client()
+        return await run_bulk(
+            updates,
+            lambda update: apply_transaction_update(client, update),
+            lambda update: {"transaction_id": update.transaction_id},
+        )
 
-        update_data = {"transaction_id": transaction_id}
-
-        if category_id is not None:
-            update_data["category_id"] = category_id
-        if merchant_name is not None:
-            update_data["merchant_name"] = merchant_name
-        if clear_goal or goal_id is not None:
-            update_data["goal_id"] = "" if clear_goal else goal_id
-        if amount is not None:
-            update_data["amount"] = amount
-        if date is not None:
-            update_data["date"] = date
-        if hide_from_reports is not None:
-            update_data["hide_from_reports"] = hide_from_reports
-        if needs_review is not None:
-            update_data["needs_review"] = needs_review
-        if clear_notes or notes is not None:
-            update_data["notes"] = "" if clear_notes else notes
-
-        return await client.update_transaction(**update_data)
-
-    result = await with_auth_recovery(_update_transaction())
+    result = await with_auth_recovery(_update_transactions())
 
     return json.dumps(result, indent=2, default=str)
 
 
 @mcp.tool(enabled=_WRITE_ENABLED)
-@_handle_mcp_errors("deleting transaction")
-async def delete_transaction(transaction_id: str) -> str:
+@_handle_mcp_errors("deleting transactions")
+async def delete_transaction(
+    transaction_ids: Annotated[
+        List[NonEmptyStr], Field(min_length=1, max_length=MAX_BATCH_SIZE)
+    ],
+) -> str:
     """
-    Delete a transaction from Monarch Money.
+    Permanently delete one or more transactions. This cannot be undone.
+
+    Confirm the exact transactions with the user first, then put ALL of them in
+    a single call. Returns counts plus a ``failures`` list naming each
+    transaction that could not be deleted and why.
 
     Args:
-        transaction_id: The ID of the transaction to delete
+        transaction_ids: IDs of the transactions to delete (at most 100, no repeats)
     """
+    duplicates = find_duplicates(transaction_ids)
+    if duplicates:
+        return _duplicate_error("transaction IDs", duplicates)
 
-    async def _delete_transaction():
+    async def _delete_transactions():
         client = await _get_monarch_client()
-        return await client.delete_transaction(transaction_id)
+        return await run_bulk(
+            transaction_ids,
+            client.delete_transaction,
+            lambda transaction_id: {"transaction_id": transaction_id},
+        )
 
-    await with_auth_recovery(_delete_transaction())
+    result = await with_auth_recovery(_delete_transactions())
 
-    return json.dumps({"deleted": True, "transaction_id": transaction_id}, indent=2)
+    return json.dumps(result, indent=2, default=str)
 
 
 @mcp.tool()
@@ -715,28 +712,6 @@ async def delete_transaction_tag(tag_id: str) -> str:
     await with_auth_recovery(_delete_transaction_tag())
 
     return json.dumps({"deleted": True, "tag_id": tag_id}, indent=2)
-
-
-@mcp.tool(enabled=_WRITE_ENABLED)
-@_handle_mcp_errors("setting transaction tags")
-async def set_transaction_tags(transaction_id: str, tag_ids: List[str]) -> str:
-    """
-    Set tags on a transaction (replaces existing tags).
-
-    Args:
-        transaction_id: Transaction UUID (required)
-        tag_ids: List of tag IDs to apply (required, empty list removes all tags)
-
-    Note: This overwrites existing tags. To remove all tags, pass an empty list.
-    """
-
-    async def _set_transaction_tags():
-        client = await _get_monarch_client()
-        return await client.set_transaction_tags(transaction_id, tag_ids)
-
-    result = await with_auth_recovery(_set_transaction_tags())
-
-    return json.dumps(result, indent=2, default=str)
 
 
 # ── Phase 2: Read-only tools ──────────────────────────────────────────
@@ -1214,48 +1189,53 @@ async def get_cashflow_summary(
 
 
 @mcp.tool(enabled=_WRITE_ENABLED)
-@_handle_mcp_errors("setting budget amount")
-async def set_budget_amount(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    amount: float,
-    category_id: Optional[str] = None,
-    category_group_id: Optional[str] = None,
+@_handle_mcp_errors("setting budget amounts")
+async def set_budget_amount(
+    budgets: Annotated[
+        List[BudgetAmount], Field(min_length=1, max_length=MAX_BATCH_SIZE)
+    ],
     timeframe: str = "month",
     start_date: Optional[str] = None,
     apply_to_future: bool = False,
 ) -> str:
     """
-    Set or update a budget amount for a category or category group.
+    Set the budget for one or more categories or category groups.
+
+    Put ALL the budgets you want to set in a single call, each with its own
+    amount. Example: ``budgets=[{"category_id": "10", "amount": 500},
+    {"category_group_id": "20", "amount": 1200}]``. The other arguments apply to
+    every budget in the call.
+
+    Returns counts plus a ``failures`` list naming each category or group that
+    failed and why. The others are still saved, so retry only the failed ones.
 
     Args:
-        amount: The budget amount to set
-        category_id: Category ID (mutually exclusive with category_group_id)
-        category_group_id: Category group ID (mutually exclusive with category_id)
+        budgets: One entry per category or group (at most 100, no repeats)
         timeframe: Budget timeframe - "month" or "week" (default: "month")
-        start_date: Budget start date in YYYY-MM-DD format
-        apply_to_future: Whether to apply this amount to future periods (default: False)
+        start_date: Budget start date in YYYY-MM-DD format (default: current month)
+        apply_to_future: Whether to apply the amounts to future periods (default: False)
     """
-    if (category_id is None) == (category_group_id is None):
-        return json.dumps(
-            {"error": "Provide exactly one of category_id or category_group_id."},
-            indent=2,
+    duplicates = find_duplicates(
+        [target_id for budget in budgets for target_id in budget.target().values()]
+    )
+    if duplicates:
+        return _duplicate_error("budget targets", duplicates)
+
+    shared: Dict[str, Any] = {"timeframe": timeframe, "apply_to_future": apply_to_future}
+    if start_date is not None:
+        shared["start_date"] = start_date
+
+    async def _set_budget_amounts():
+        client = await _get_monarch_client()
+        return await run_bulk(
+            budgets,
+            lambda budget: client.set_budget_amount(
+                amount=budget.amount, **budget.target(), **shared
+            ),
+            lambda budget: budget.target(),
         )
 
-    async def _set_budget_amount():
-        client = await _get_monarch_client()
-        kwargs = {
-            "amount": amount,
-            "timeframe": timeframe,
-            "apply_to_future": apply_to_future,
-        }
-        if category_id is not None:
-            kwargs["category_id"] = category_id
-        if category_group_id is not None:
-            kwargs["category_group_id"] = category_group_id
-        if start_date is not None:
-            kwargs["start_date"] = start_date
-        return await client.set_budget_amount(**kwargs)
-
-    result = await with_auth_recovery(_set_budget_amount())
+    result = await with_auth_recovery(_set_budget_amounts())
 
     return json.dumps(result, indent=2, default=str)
 

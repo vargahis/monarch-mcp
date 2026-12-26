@@ -133,12 +133,12 @@ Pick a `category_id` from discovery (or use `{valid_category_id}`).
 
 **Tool call:**
 ```
-set_budget_amount(amount=500.0, category_id={valid_category_id})
+set_budget_amount(budgets=[{category_id: {valid_category_id}, amount: 500.0}])
 ```
 
-**Expected:** Success response.
+**Expected:** Success counts.
 
-**Validation:** Response is a dict/structured object (not an error string).
+**Validation:** `total` = 1, `succeeded` = 1, `failed` = 0.
 
 **Cleanup:** None.
 
@@ -148,11 +148,11 @@ set_budget_amount(amount=500.0, category_id={valid_category_id})
 
 **Tool call:**
 ```
-set_budget_amount(amount=100.0, category_id="cat-1", category_group_id="grp-1")
+set_budget_amount(budgets=[{amount: 100.0, category_id: "cat-1", category_group_id: "grp-1"}])
 ```
 
-**Expected:** JSON with `error` key about providing exactly one.
+**Expected:** A validation error about providing exactly one.
 
-**Validation:** Response contains "error" key with "exactly one" (case-insensitive).
+**Validation:** Response is an error containing "exactly one" (case-insensitive).
 
 **Cleanup:** None.

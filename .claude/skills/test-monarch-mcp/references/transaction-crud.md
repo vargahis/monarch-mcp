@@ -1,4 +1,4 @@
-# Phase 6 — Transaction CRUD (16 tests)
+# Phase 6 — Transaction CRUD (17 tests)
 
 > **Scope:** Happy create/update/delete paths plus one representative invalid-id error. Adversarial
 > create/update inputs (invalid account/category/date, huge amounts, unicode, 1000-char notes, XSS
@@ -99,38 +99,41 @@ create_transaction(
 
 ---
 
-## Update Tests (11 tests)
+## Update Tests (12 tests)
 
-All update tests use `{test_transaction_id}` from discovery. After all update tests, the original values will be restored during cleanup.
+`update_transaction` takes a list and returns only counts (`total`, `succeeded`, `failed`), plus
+`failures` when something failed. To check new field values, read the transaction back with
+`get_transaction_details`.
+
+Tests 6.5-6.15 use `{test_transaction_id}` from discovery. After all update tests, the original values will be restored during cleanup.
 
 ### Test 6.5 — update_transaction: Update Notes
 
 **Tool call:**
 ```
-update_transaction(
-  transaction_id = "{test_transaction_id}",
-  notes          = "MCP-Test-Updated notes"
-)
+update_transaction(updates = [
+  { transaction_id: "{test_transaction_id}", notes: "MCP-Test-Updated notes" }
+])
 ```
 
-**Expected:** Response reflects the updated notes.
+**Expected:** The transaction reflects the updated notes.
 
-**Validation:** Response indicates success. Notes field contains "MCP-Test-Updated notes".
+**Validation:** `failed` is 0. Read back: Notes field contains "MCP-Test-Updated notes".
 
 ---
 
-### Test 6.6 — update_transaction: No-op (Only transaction_id)
+### Test 6.6 — update_transaction: No Changes Given -> error
 
 **Tool call:**
 ```
-update_transaction(
-  transaction_id = "{test_transaction_id}"
-)
+update_transaction(updates = [
+  { transaction_id: "{test_transaction_id}" }
+])
 ```
 
-**Expected:** Succeeds without making changes. The transaction remains unchanged.
+**Expected:** Rejected before anything is sent to Monarch.
 
-**Validation:** Response indicates success (not an error). No crash.
+**Validation:** Response is an error containing "at least one field". No crash.
 
 ---
 
@@ -138,15 +141,14 @@ update_transaction(
 
 **Tool call:**
 ```
-update_transaction(
-  transaction_id = "{test_transaction_id}",
-  amount         = -99.99
-)
+update_transaction(updates = [
+  { transaction_id: "{test_transaction_id}", amount: -99.99 }
+])
 ```
 
-**Expected:** Response reflects the new amount.
+**Expected:** The transaction reflects the new amount.
 
-**Validation:** Response indicates success. Amount field is -99.99.
+**Validation:** `failed` is 0. Read back: Amount field is -99.99.
 
 ---
 
@@ -154,15 +156,14 @@ update_transaction(
 
 **Tool call:**
 ```
-update_transaction(
-  transaction_id = "{test_transaction_id}",
-  merchant_name  = "MCP-Test-Updated-Merchant"
-)
+update_transaction(updates = [
+  { transaction_id: "{test_transaction_id}", merchant_name: "MCP-Test-Updated-Merchant" }
+])
 ```
 
-**Expected:** Response reflects the new merchant name.
+**Expected:** The transaction reflects the new merchant name.
 
-**Validation:** Response indicates success. Merchant field contains "MCP-Test-Updated-Merchant".
+**Validation:** `failed` is 0. Read back: Merchant field contains "MCP-Test-Updated-Merchant".
 
 ---
 
@@ -170,15 +171,14 @@ update_transaction(
 
 **Tool call:**
 ```
-update_transaction(
-  transaction_id = "{test_transaction_id}",
-  date           = "2025-07-04"
-)
+update_transaction(updates = [
+  { transaction_id: "{test_transaction_id}", date: "2025-07-04" }
+])
 ```
 
-**Expected:** Response reflects the new date.
+**Expected:** The transaction reflects the new date.
 
-**Validation:** Response indicates success. Date field contains "2025-07-04".
+**Validation:** `failed` is 0. Read back: Date field contains "2025-07-04".
 
 ---
 
@@ -186,15 +186,14 @@ update_transaction(
 
 **Tool call:**
 ```
-update_transaction(
-  transaction_id    = "{test_transaction_id}",
-  hide_from_reports = true
-)
+update_transaction(updates = [
+  { transaction_id: "{test_transaction_id}", hide_from_reports: true }
+])
 ```
 
-**Expected:** Response reflects `hide_from_reports` = true.
+**Expected:** The transaction reflects `hide_from_reports` = true.
 
-**Validation:** Response indicates success. The `hideFromReports` or `hide_from_reports` field is true.
+**Validation:** `failed` is 0. Read back: The `hideFromReports` or `hide_from_reports` field is true.
 
 ---
 
@@ -202,15 +201,14 @@ update_transaction(
 
 **Tool call:**
 ```
-update_transaction(
-  transaction_id = "{test_transaction_id}",
-  needs_review   = false
-)
+update_transaction(updates = [
+  { transaction_id: "{test_transaction_id}", needs_review: false }
+])
 ```
 
-**Expected:** Response reflects `needs_review` = false.
+**Expected:** The transaction reflects `needs_review` = false.
 
-**Validation:** Response indicates success. The `needsReview` or `needs_review` field is false.
+**Validation:** `failed` is 0. Read back: The `needsReview` or `needs_review` field is false.
 
 ---
 
@@ -218,17 +216,14 @@ update_transaction(
 
 **Tool call:**
 ```
-update_transaction(
-  transaction_id = "{test_transaction_id}",
-  merchant_name  = "MCP-Test-Multi-Update",
-  amount         = -42.00,
-  notes          = "MCP-Test-Multi-field update test"
-)
+update_transaction(updates = [
+  { transaction_id: "{test_transaction_id}", merchant_name: "MCP-Test-Multi-Update", amount: -42.00, notes: "MCP-Test-Multi-field update test" }
+])
 ```
 
 **Expected:** All three fields updated in a single call.
 
-**Validation:** Response indicates success. Merchant, amount, and notes all reflect new values.
+**Validation:** `failed` is 0. Read back: Merchant, amount, and notes all reflect new values.
 
 ---
 
@@ -236,15 +231,14 @@ update_transaction(
 
 **Tool call:**
 ```
-update_transaction(
-  transaction_id = "{test_transaction_id}",
-  category_id    = "{valid_category_id}"
-)
+update_transaction(updates = [
+  { transaction_id: "{test_transaction_id}", category_id: "{valid_category_id}" }
+])
 ```
 
 **Expected:** Category updated (or unchanged if already this category).
 
-**Validation:** Response indicates success. Category field matches `{valid_category_id}`.
+**Validation:** `failed` is 0. Read back: Category field matches `{valid_category_id}`.
 
 ---
 
@@ -252,15 +246,14 @@ update_transaction(
 
 **Tool call:**
 ```
-update_transaction(
-  transaction_id = "{test_transaction_id}",
-  clear_notes    = true
-)
+update_transaction(updates = [
+  { transaction_id: "{test_transaction_id}", clear_notes: true }
+])
 ```
 
 **Expected:** The notes field is cleared (empty). `clear_notes=true` is the client-friendly way to clear notes without passing an empty string.
 
-**Validation:** Response indicates success (not an error). The `notes` field is empty/null. No crash.
+**Validation:** `failed` is 0. Read back: The `notes` field is empty/null. No crash.
 
 ---
 
@@ -268,31 +261,48 @@ update_transaction(
 
 **Tool call:**
 ```
-update_transaction(
-  transaction_id = "invalid-txn-id-00000",
-  notes          = "This should fail"
-)
+update_transaction(updates = [
+  { transaction_id: "invalid-txn-id-00000", notes: "This should fail" }
+])
 ```
 
-**Expected:** A graceful error indicating the transaction was not found.
+**Expected:** The failure is reported for that transaction.
 
-**Validation:** Response is an error string. No unhandled exception.
+**Validation:** `failed` is 1 and `failures[0]` has `transaction_id` = "invalid-txn-id-00000" and an
+`error`. No unhandled exception.
+
+---
+
+### Test 6.16 — update_transaction: Different Changes in One Call (agent judgment)
+
+**Setup:** Create two more transactions as in test 6.1, with merchants `MCP-Test-Batch-A` and
+`MCP-Test-Batch-B`, and record both IDs in `created_resources.transactions`. Pick three different
+category IDs from `get_transaction_categories`.
+
+**Task (no tool call is given on purpose):** "Put `{created_txn_id}`, MCP-Test-Batch-A and
+MCP-Test-Batch-B into three different categories."
+
+**Expected:** The agent makes exactly **one** `update_transaction` call with three entries, each with
+its own `category_id`.
+
+**Validation:** `total` = 3, `succeeded` = 3, `failed` = 0. FAIL if more than one
+`update_transaction` call was made.
 
 ---
 
 ## Delete Tests (1 test)
 
-### Test 6.16 — delete_transaction: Happy Path
+### Test 6.17 — delete_transaction: Several in One Call
 
-**Prerequisite:** `{created_txn_id}` from test 6.1 must exist.
+**Prerequisite:** `{created_txn_id}` from test 6.1 and the two transactions from test 6.16 must exist.
 
 **Tool call:**
 ```
-delete_transaction(transaction_id = "{created_txn_id}")
+delete_transaction(transaction_ids = ["{created_txn_id}", "{batch_a_id}", "{batch_b_id}"])
 ```
 
-**Expected:** Success response: `{deleted: true}` or confirmation string.
+**Expected:** All three are deleted by a single call.
 
-**Validation:** Response indicates successful deletion.
+**Validation:** `total` = 3, `succeeded` = 3, `failed` = 0.
 
-**Immediately after:** Remove `{created_txn_id}` from `created_resources.transactions`.
+**Immediately after:** Remove all three IDs from `created_resources.transactions`.

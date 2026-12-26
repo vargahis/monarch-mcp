@@ -1,6 +1,6 @@
 ---
 name: test-monarch-mcp
-description: Systematically test Monarch Money MCP tools in read-only mode (27 tools, 58 tests) or write-enabled mode (all 44 tools, 110 tests). Account-agnostic (discovers IDs at runtime) and self-cleaning (deletes everything it creates in write mode). Batches each phase into a subagent so large tool payloads stay out of the orchestrator's context.
+description: Systematically test Monarch Money MCP tools in read-only mode (27 tools, 58 tests) or write-enabled mode (all 43 tools, 111 tests). Account-agnostic (discovers IDs at runtime) and self-cleaning (deletes everything it creates in write mode). Batches each phase into a subagent so large tool payloads stay out of the orchestrator's context.
 user_invocable: true
 ---
 
@@ -30,7 +30,7 @@ This test suite supports two modes, auto-detected at startup:
 
 - **Read-only mode** (default): Tests 27 read-only tools (58 tests). Write-dependent tests are
   skipped. No data is created, modified, or deleted.
-- **Write-enabled mode** (`--enable-write`): Tests all 44 tools (110 tests). Creates, modifies, and
+- **Write-enabled mode** (`--enable-write`): Tests all 43 tools (111 tests). Creates, modifies, and
   deletes data on your live Monarch account. Self-cleaning.
 
 ---
@@ -180,7 +180,7 @@ The state file is `mcp-test-state.json` in the project root.
   },
   "results": {},
   "summary": {
-    "total": 110,
+    "total": 111,
     "passed": 0,
     "failed": 0,
     "skipped": 0
@@ -189,7 +189,7 @@ The state file is `mcp-test-state.json` in the project root.
 ```
 
 In **read-only mode**, `summary.total` is `58` and `original_values` is omitted (no mutations happen).
-In **write-enabled mode**, `summary.total` is `110`.
+In **write-enabled mode**, `summary.total` is `111`.
 
 ### Update Cadence
 
@@ -240,10 +240,10 @@ approval**:
 
 **Server is running in read-only mode (27 tools).**
 
-I'll run 58 read-only tests and skip 52 write tests. No data will be created, modified, or deleted on
+I'll run 58 read-only tests and skip 53 write tests. No data will be created, modified, or deleted on
 your Monarch account.
 
-To test all 110 tests, disable `monarch-money-read-only` and enable `monarch-money` in `.mcp.json`,
+To test all 111 tests, disable `monarch-money-read-only` and enable `monarch-money` in `.mcp.json`,
 then restart.
 
 **Proceed with read-only tests?**
@@ -254,9 +254,9 @@ then restart.
 
 ---
 
-**WARNING: Server is running in read-write mode (all 44 tools).**
+**WARNING: Server is running in read-write mode (all 43 tools).**
 
-I'll run all 110 tests. This will **create, modify, and delete** data on your **live Monarch Money
+I'll run all 111 tests. This will **create, modify, and delete** data on your **live Monarch Money
 account**:
 
 - It **creates and deletes** transactions, tags, categories, and accounts.
@@ -356,19 +356,20 @@ in the state file, then delete `mcp-test-state.json`.
 subagent**, passing it `test_transaction_id`, `original_values`, and the merged `created_resources`
 lists. The cleanup subagent must perform all steps below and return a compact summary.
 
-#### Step 1: Revert the test transaction
+#### Step 1: Revert the test transaction and remove its tags
 
 ```
-update_transaction(
-  transaction_id    = {test_transaction_id},
-  merchant_name     = {original_values.merchant},
-  notes             = {original_values.notes},
-  amount            = {original_values.amount},
-  date              = {original_values.date},
-  category_id       = {original_values.category_id},
-  hide_from_reports = {original_values.hide_from_reports},
-  needs_review      = {original_values.needs_review}
-)
+update_transaction(updates = [{
+  transaction_id:    {test_transaction_id},
+  merchant_name:     {original_values.merchant},
+  notes:             {original_values.notes},
+  amount:            {original_values.amount},
+  date:              {original_values.date},
+  category_id:       {original_values.category_id},
+  hide_from_reports: {original_values.hide_from_reports},
+  needs_review:      {original_values.needs_review},
+  tag_ids:           []
+}])
 ```
 
 > **Clearing notes:** if `original_values.notes` was null/empty, omit `notes` from the
@@ -377,18 +378,13 @@ update_transaction(
 > transmit the empty string that the legacy `notes=""` path requires). (Same for an unlinked
 > goal: pass `clear_goal=true`.)
 
-#### Step 2: Remove tags from the test transaction
-
-```
-set_transaction_tags(transaction_id = {test_transaction_id}, tag_ids = [])
-```
-
-#### Step 3: Delete tracked resources
+#### Step 2: Delete tracked resources
 
 For each ID in the merged `created_resources`, delete it (continue on failure, log each):
-`delete_transaction`, `delete_transaction_tag`, `delete_transaction_category`, `delete_account`.
+`delete_transaction` (all transaction IDs in one call), `delete_transaction_tag`,
+`delete_transaction_category`, `delete_account`.
 
-#### Step 4: Name-prefix straggler sweep (backstop)
+#### Step 3: Name-prefix straggler sweep (backstop)
 
 Catch anything a subagent created but failed to report or delete. The distinctive `MCP-Test-` prefix
 (Monarch lowercases rule criteria, so rules appear as `mcp-test`) makes this safe:
@@ -397,7 +393,7 @@ Catch anything a subagent created but failed to report or delete. The distinctiv
 - `get_transaction_rules()` → delete every rule whose criteria value contains `mcp-test`
   (case-insensitive). Rule IDs aren't returned by `create_transaction_rule`, so they are discovered
   here.
-- `get_transactions(search="MCP-Test")` → delete every returned transaction **except**
+- `get_transactions(search="MCP-Test")` → delete, in one call, every returned transaction **except**
   `{test_transaction_id}` (a pre-existing transaction — never delete it; Step 1 already reverted its
   merchant. This guard protects the user's real transaction if Step 1 ever failed).
 - `get_transaction_categories()` → delete every category whose name starts with `MCP-Test-`.
@@ -405,12 +401,12 @@ Catch anything a subagent created but failed to report or delete. The distinctiv
 
 Continue on failure; log each deletion.
 
-#### Step 5: Verify
+#### Step 4: Verify
 
 Re-query `get_transaction_tags()` and `get_transaction_rules()`; confirm no `MCP-Test-` / `mcp-test`
 residue. Report any remaining items so the orchestrator can warn the user.
 
-#### Step 6: Return
+#### Step 5: Return
 
 The cleanup subagent returns a compact summary:
 
@@ -450,7 +446,7 @@ subagent returns.
 ║ Phase 14 — Recurring Merch:   1/1  PASS          ║
 ╠══════════════════════════════════════════════════╣
 ║ TOTAL: 58 passed, 0 failed, 0 skipped           ║
-║ Write tests skipped: 52 (server in read-only)    ║
+║ Write tests skipped: 53 (server in read-only)    ║
 ╚══════════════════════════════════════════════════╝
 ```
 
@@ -465,7 +461,7 @@ subagent returns.
 ║ Phase 3  — Transaction Reads: 9/9  PASS          ║
 ║ Phase 4  — Budgets/Cashflow:  10/10 PASS         ║
 ║ Phase 5  — Tag CRUD:          5/5  PASS          ║
-║ Phase 6  — Transaction CRUD:  16/16 PASS         ║
+║ Phase 6  — Transaction CRUD:  17/17 PASS         ║
 ║ Phase 7  — Tagging:           4/4  PASS          ║
 ║ Phase 8  — Categories:        9/9  PASS          ║
 ║ Phase 9  — Details/Splits:    7/7  PASS          ║
@@ -475,7 +471,7 @@ subagent returns.
 ║ Phase 13 — Transaction Rules: 10/10 PASS         ║
 ║ Phase 14 — Recurring Merch:   5/5  PASS          ║
 ╠══════════════════════════════════════════════════╣
-║ TOTAL: 110 passed, 0 failed, 0 skipped          ║
+║ TOTAL: 111 passed, 0 failed, 0 skipped          ║
 ╚══════════════════════════════════════════════════╝
 ```
 

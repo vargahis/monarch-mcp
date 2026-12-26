@@ -7,7 +7,7 @@ A Model Context Protocol (MCP) server for integrating with the Monarch Money per
 
 - **Secure by design** — browser-based login, token stored in OS keychain (never in config files or env vars)
 - **Safe by default** — read-only mode prevents accidental changes; write tools require explicit opt-in
-- **Comprehensive** — 44 tools covering accounts, transactions, splits, budgets, cashflow, tags, categories, transaction rules, recurring merchants, and credit history
+- **Comprehensive** — 43 tools covering accounts, transactions, splits, budgets, cashflow, tags, categories, transaction rules, recurring merchants, and credit history
 - **Easy to install** — Claude Desktop extension (`.mcpb`), `uvx`, or `pip`
 
 **Two operating modes:**
@@ -189,15 +189,14 @@ Create a tag called "Business Expenses" in red
 | `get_recurring_transactions` | Get recurring transactions | read |
 | `find_merchant_id_by_name` | Search recent transactions for a merchant and return distinct IDs | read |
 | `create_transaction` | Create new transaction | write |
-| `update_transaction` | Update existing transaction (clear notes with `clear_notes`, unlink goal with `clear_goal`) | write |
-| `delete_transaction` | Delete a transaction | write |
+| `update_transaction` | Update one or more transactions in one call, each with its own changes (category, merchant, notes, tags…); clear notes with `clear_notes`, unlink goal with `clear_goal` | write |
+| `delete_transaction` | Permanently delete one or more transactions in one call | write |
 | `update_transaction_splits` | Create/modify/delete splits | write |
 | `update_recurring_merchant` | Mark/unmark a merchant as recurring, update its frequency/amount, or deactivate it — `is_recurring` is required on every call (requires `--enable-write`) | write |
 | **Tags** | | |
 | `get_transaction_tags` | Get all tags | read |
 | `create_transaction_tag` | Create new tag | write |
 | `delete_transaction_tag` | Delete a tag | write |
-| `set_transaction_tags` | Set tags on a transaction | write |
 | **Categories** | | |
 | `get_transaction_categories` | Get all categories | read |
 | `get_transaction_category_groups` | Get category groups | read |
@@ -212,10 +211,28 @@ Create a tag called "Business Expenses" in red
 | `get_budgets` | Get budget information | read |
 | `get_cashflow` | Get cashflow analysis | read |
 | `get_cashflow_summary` | Get cashflow summary | read |
-| `set_budget_amount` | Set budget for category | write |
+| `set_budget_amount` | Set budgets for one or more categories or category groups in one call | write |
 | **Other** | | |
 | `get_subscription_details` | Get subscription status | read |
 | `get_credit_history` | Get credit score history | read |
+
+### Updating many items in one call
+
+`update_transaction`, `delete_transaction` and `set_budget_amount` take a list of up to 100 items, so
+an assistant can, for example, recategorize 30 transactions with a single tool call:
+
+```json
+{"updates": [
+  {"transaction_id": "1", "category_id": "10"},
+  {"transaction_id": "2", "category_id": "20", "tag_ids": ["30"]}
+]}
+```
+
+If some items fail, the rest are still saved, and the response names each failed item and the reason.
+
+> **Breaking change:** these tools previously took a single item and returned Monarch's raw response.
+> `set_transaction_tags` was removed; use `tag_ids` on `update_transaction` instead. If you have
+> pre-approved `delete_transaction` in your client, that approval now covers up to 100 deletions per call.
 
 ## Testing
 

@@ -1,7 +1,7 @@
 """Server edge-case unit tests (12 tests).
 
 Covers _get_monarch_client env-credential path, check_auth_status/
-debug_session_loading branches, update_transaction goal_id,
+debug_session_loading branches,
 refresh_accounts empty, and main().
 """
 # pylint: disable=missing-function-docstring
@@ -129,53 +129,6 @@ async def test_debug_session_exception(mcp_client):
     # The raw exception text and traceback must not leak to the client.
     assert "keyring busted" not in result
     assert "Traceback" not in result
-
-
-# ===================================================================
-# update_transaction — goal_id branch
-# ===================================================================
-
-
-async def test_update_transaction_goal_id(mcp_write_client, mock_monarch_client):
-    mock_monarch_client.update_transaction.return_value = {"ok": True}
-
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction", {"transaction_id": "txn-1", "goal_id": "goal-42"}
-        )).content[0].text
-    )
-
-    assert result["ok"] is True
-    call_kwargs = mock_monarch_client.update_transaction.call_args[1]
-    assert call_kwargs["goal_id"] == "goal-42"
-
-
-async def test_update_transaction_clear_goal_flag(mcp_write_client, mock_monarch_client):
-    # clear_goal=true unlinks the goal via the client-friendly flag, forwarded as goal_id="".
-    mock_monarch_client.update_transaction.return_value = {"ok": True}
-
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction", {"transaction_id": "txn-1", "clear_goal": True}
-        )).content[0].text
-    )
-
-    assert result["ok"] is True
-    call_kwargs = mock_monarch_client.update_transaction.call_args[1]
-    assert call_kwargs["goal_id"] == ""
-
-
-async def test_update_transaction_clear_goal_conflict(mcp_write_client, mock_monarch_client):
-    # Linking and unlinking a goal at once is contradictory — reject loudly.
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction",
-            {"transaction_id": "txn-1", "goal_id": "goal-42", "clear_goal": True},
-        )).content[0].text
-    )
-
-    assert "error" in result
-    mock_monarch_client.update_transaction.assert_not_called()
 
 
 # ===================================================================

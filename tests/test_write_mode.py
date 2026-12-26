@@ -7,7 +7,7 @@ import monarch_mcp.server as server_module
 
 WRITE_TOOL_NAMES = frozenset({
     "create_transaction", "update_transaction", "delete_transaction",
-    "create_transaction_tag", "delete_transaction_tag", "set_transaction_tags",
+    "create_transaction_tag", "delete_transaction_tag",
     "set_budget_amount", "update_transaction_splits",
     "create_transaction_category", "delete_transaction_category",
     "create_manual_account", "update_account", "delete_account",
