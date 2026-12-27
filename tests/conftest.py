@@ -47,6 +47,16 @@ def mock_monarch_client():
         mock_kr.get_password.return_value = "fake-token"
         client = AsyncMock()
         client.token = "fake-token"
+        # Monarch echoes the saved object back; the tools treat its absence as a failure.
+        client.update_transaction.return_value = {
+            "updateTransaction": {"transaction": {"id": "txn-1"}, "errors": None}
+        }
+        client.set_transaction_tags.return_value = {
+            "setTransactionTags": {"transaction": {"id": "txn-1"}, "errors": None}
+        }
+        client.set_budget_amount.return_value = {
+            "updateOrCreateBudgetItem": {"budgetItem": {"id": "budget-1"}}
+        }
         mock_cls.return_value = client
         yield client
 

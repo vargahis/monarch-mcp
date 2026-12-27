@@ -8,11 +8,13 @@ to every transaction and does not report which item failed.
 
 import asyncio
 import logging
+import time
 from collections import Counter
 from typing import Annotated, Any, Awaitable, Callable, Dict, List, Optional, Sequence, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from monarch_mcp.auth_server import restart_login
 from monarch_mcp.secure_session import is_auth_error
 from monarch_mcp.transaction_rules import extract_payload_errors
 
@@ -20,6 +22,10 @@ logger = logging.getLogger(__name__)
 
 MAX_BATCH_SIZE = 100
 MAX_CONCURRENCY = 5
+# Seconds after which no new item is started. MCP clients commonly give up on a
+# call after 60 seconds, and an update already running may need another 20 (two
+# requests with the client library's 10-second timeout).
+BATCH_TIME_LIMIT = 35
 
 ItemT = TypeVar("ItemT")
 NonEmptyStr = Annotated[str, Field(min_length=1)]
@@ -134,6 +140,20 @@ def raise_for_payload_errors(result: Any, field: str) -> None:
         raise RuntimeError("; ".join(messages))
 
 
+def raise_unless_saved(result: Any, field: str, saved_object: Optional[str] = None) -> None:
+    """Raise if Monarch refused a change or did not confirm that it was saved.
+
+    Args:
+        result: The raw response of the mutation.
+        field: The mutation field name (e.g. ``updateTransaction``).
+        saved_object: Key of the object the payload must contain, if any.
+    """
+    raise_for_payload_errors(result, field)
+    payload = result.get(field) if isinstance(result, dict) else None
+    if not payload or (saved_object and not payload.get(saved_object)):
+        raise RuntimeError("Monarch did not confirm the change, so it may not have been saved.")
+
+
 async def apply_transaction_update(client: Any, update: TransactionUpdate) -> None:
     """Apply one transaction's field changes, then its tags."""
     changes = update.field_changes()
@@ -141,13 +161,13 @@ async def apply_transaction_update(client: Any, update: TransactionUpdate) -> No
         result = await client.update_transaction(
             transaction_id=update.transaction_id, **changes
         )
-        raise_for_payload_errors(result, "updateTransaction")
+        raise_unless_saved(result, "updateTransaction", "transaction")
 
     if update.tag_ids is None:
         return
     try:
         result = await client.set_transaction_tags(update.transaction_id, update.tag_ids)
-        raise_for_payload_errors(result, "setTransactionTags")
+        raise_unless_saved(result, "setTransactionTags", "transaction")
     except Exception as exc:
         if not changes or is_auth_error(exc):
             raise
@@ -156,9 +176,24 @@ async def apply_transaction_update(client: Any, update: TransactionUpdate) -> No
         ) from exc
 
 
+async def apply_budget_amount(client: Any, budget: BudgetAmount, **shared: Any) -> None:
+    """Set one budget. ``shared`` holds the options common to the whole batch."""
+    result = await client.set_budget_amount(
+        amount=budget.amount, **budget.target(), **shared
+    )
+    # Amount 0 clears the budget, which may leave no item to return.
+    raise_unless_saved(
+        result, "updateOrCreateBudgetItem", "budgetItem" if budget.amount else None
+    )
+
+
 def _describe_error(exc: Exception) -> str:
     """Return the exception text, or its type when it has none (e.g. timeouts)."""
     return str(exc) or type(exc).__name__
+
+
+class _NotAttempted(Exception):
+    """Outcome of an item that was never sent to Monarch."""
 
 
 async def run_bulk(
@@ -168,41 +203,82 @@ async def run_bulk(
 ) -> Dict[str, Any]:
     """Run ``operation`` for every item and summarize the outcome.
 
-    One item's failure never stops the others. The exception is an expired
-    session on the first item, which runs alone: that propagates so the caller
-    can trigger a single re-login before anything else is attempted.
+    One item's failure never stops the others. Two things do stop the batch:
+    an expired session and ``BATCH_TIME_LIMIT``. Items not yet started are then
+    listed under ``not_attempted``, so the caller always learns what was done.
+
+    The first item runs alone. If it finds the session expired, nothing was
+    done yet, so the error propagates and the caller triggers the re-login.
 
     Args:
         items: The items to process.
         operation: Coroutine function applied to each item.
-        describe: Returns the ID field(s) that identify an item in ``failures``.
+        describe: Returns the ID field(s) that identify an item in the summary.
     """
     semaphore = asyncio.Semaphore(MAX_CONCURRENCY)
+    deadline = time.monotonic() + BATCH_TIME_LIMIT
+    session_expired = False
 
     async def _run(item: ItemT) -> Optional[Exception]:
+        nonlocal session_expired
+        try:
+            await operation(item)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error("Bulk item %s failed: %s", describe(item), _describe_error(exc))
+            session_expired = session_expired or is_auth_error(exc)
+            return exc
+        # If the client stops waiting, the log is the only record of what was done.
+        logger.info("Bulk item %s succeeded", describe(item))
+        return None
+
+    async def _run_unless_stopped(item: ItemT) -> Optional[Exception]:
         async with semaphore:
-            try:
-                await operation(item)
-                return None
-            except Exception as exc:  # pylint: disable=broad-exception-caught
-                logger.error("Bulk item %s failed: %s", describe(item), _describe_error(exc))
-                return exc
+            if session_expired or time.monotonic() >= deadline:
+                return _NotAttempted()
+            return await _run(item)
 
     first = await _run(items[0])
-    if first is not None and is_auth_error(first):
+    if first is not None and session_expired:
         raise first
-    outcomes = [first, *await asyncio.gather(*(_run(item) for item in items[1:]))]
+    outcomes = [
+        first, *await asyncio.gather(*(_run_unless_stopped(item) for item in items[1:]))
+    ]
 
+    if session_expired:
+        restart_login()
+    return _summarize([describe(item) for item in items], outcomes, session_expired)
+
+
+def _summarize(
+    ids: Sequence[Dict[str, str]],
+    outcomes: Sequence[Optional[Exception]],
+    session_expired: bool,
+) -> Dict[str, Any]:
+    """Build the tool result; an outcome of ``None`` means the item succeeded."""
+    results = list(zip(ids, outcomes))
+    not_attempted = [item for item, exc in results if isinstance(exc, _NotAttempted)]
     failures = [
-        {**describe(item), "error": _describe_error(exc)}
-        for item, exc in zip(items, outcomes)
-        if exc is not None
+        {**item, "error": _describe_error(exc)}
+        for item, exc in results
+        if exc is not None and not isinstance(exc, _NotAttempted)
     ]
     summary: Dict[str, Any] = {
-        "total": len(items),
-        "succeeded": len(items) - len(failures),
+        "total": len(ids),
+        "succeeded": len(ids) - len(failures) - len(not_attempted),
         "failed": len(failures),
     }
     if failures:
         summary["failures"] = failures
+    if not_attempted:
+        summary["not_attempted"] = not_attempted
+    if session_expired:
+        summary["message"] = (
+            "Your session has expired. A login page has been opened in your browser — "
+            "please sign in, then retry only the items that failed or were not attempted."
+        )
+    elif not_attempted:
+        summary["message"] = (
+            "The batch reached its time limit. Call the tool again with only the "
+            "items that were not attempted."
+        )
     return summary

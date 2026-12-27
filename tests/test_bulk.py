@@ -38,7 +38,7 @@ async def test_one_failure_does_not_stop_the_rest(mcp_write_client, mock_monarch
     async def _update(transaction_id, **_):
         if transaction_id == bad:
             raise RuntimeError("Transaction not found")
-        return {}
+        return {"updateTransaction": {"transaction": {"id": transaction_id}, "errors": None}}
 
     mock_monarch_client.update_transaction.side_effect = _update
 
@@ -104,25 +104,108 @@ async def test_expired_session_stops_batch_and_logs_in_once(
     assert mock_monarch_client.update_transaction.call_count == 1
 
 
-async def test_session_expiring_mid_batch_keeps_results(
+async def test_session_expiring_mid_batch_stops_and_keeps_results(
     mcp_write_client, mock_monarch_client
 ):
-    # Work already done must still be reported, so later auth errors are per item.
+    ids = [f"txn-{i}" for i in range(30)]
+
     async def _delete(transaction_id):
-        if transaction_id == "c":
+        await asyncio.sleep(0)
+        if int(transaction_id.split("-")[1]) >= 10:
             raise TransportServerError("Unauthorized", code=401)
         return True
 
     mock_monarch_client.delete_transaction.side_effect = _delete
 
-    result = json.loads(
-        await _call(
-            mcp_write_client, "delete_transaction", {"transaction_ids": ["a", "b", "c"]}
+    with (
+        patch("monarch_mcp.auth_server.trigger_auth_flow") as login,
+        patch("monarch_mcp.auth_server.secure_session.delete_token") as delete_token,
+    ):
+        result = json.loads(
+            await _call(mcp_write_client, "delete_transaction", {"transaction_ids": ids})
         )
+
+    login.assert_called_once()
+    delete_token.assert_called_once()
+    assert "session has expired" in result["message"]
+    assert result["succeeded"] == 10
+    # Only requests already in flight may still fail; nothing new is started.
+    assert 1 <= result["failed"] <= MAX_CONCURRENCY
+    unfinished = result["failures"] + result["not_attempted"]
+    assert [item["transaction_id"] for item in unfinished] == ids[10:]
+    assert mock_monarch_client.delete_transaction.call_count == 10 + result["failed"]
+
+
+async def test_session_expiring_on_last_item_still_opens_login(
+    mcp_write_client, mock_monarch_client
+):
+    mock_monarch_client.delete_transaction.side_effect = [
+        True, TransportServerError("Unauthorized", code=401),
+    ]
+
+    with patch("monarch_mcp.auth_server.trigger_auth_flow") as login:
+        result = json.loads(
+            await _call(
+                mcp_write_client, "delete_transaction", {"transaction_ids": ["a", "b"]}
+            )
+        )
+
+    login.assert_called_once()
+    assert (result["succeeded"], result["failed"]) == (1, 1)
+    assert "session has expired" in result["message"]
+    assert "not_attempted" not in result
+
+
+async def test_time_limit_returns_partial_results(mcp_write_client, mock_monarch_client):
+    mock_monarch_client.delete_transaction.return_value = True
+
+    with patch("monarch_mcp.bulk.BATCH_TIME_LIMIT", 0):
+        result = json.loads(
+            await _call(
+                mcp_write_client, "delete_transaction", {"transaction_ids": ["a", "b", "c"]}
+            )
+        )
+
+    # The first item always runs, so a retry always makes progress.
+    mock_monarch_client.delete_transaction.assert_called_once_with("a")
+    assert (result["total"], result["succeeded"], result["failed"]) == (3, 1, 0)
+    assert result["not_attempted"] == [{"transaction_id": "b"}, {"transaction_id": "c"}]
+    assert "time limit" in result["message"]
+
+
+async def test_each_success_is_logged(mcp_write_client, mock_monarch_client, caplog):
+    # If the client gives up on the call, the log is the only record of deletions.
+    mock_monarch_client.delete_transaction.return_value = True
+
+    with caplog.at_level("INFO", logger="monarch_mcp.bulk"):
+        await _call(
+            mcp_write_client, "delete_transaction", {"transaction_ids": ["txn-a", "txn-b"]}
+        )
+
+    assert "txn-a" in caplog.text
+    assert "txn-b" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        None,
+        {},
+        {"updateTransaction": None},
+        {"updateTransaction": {"transaction": None, "errors": None}},
+    ],
+)
+async def test_update_without_transaction_is_a_failure(
+    mcp_write_client, mock_monarch_client, response
+):
+    mock_monarch_client.update_transaction.return_value = response
+
+    result = json.loads(
+        await _call(mcp_write_client, "update_transaction", {"updates": _updates(1)})
     )
 
-    assert result["succeeded"] == 2
-    assert result["failures"][0]["transaction_id"] == "c"
+    assert (result["succeeded"], result["failed"]) == (0, 1)
+    assert "did not confirm" in result["failures"][0]["error"]
 
 
 async def test_concurrency_is_limited(mcp_write_client, mock_monarch_client):

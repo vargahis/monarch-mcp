@@ -193,6 +193,13 @@ def _run_sync(coro):
         loop.close()
 
 
+def restart_login() -> None:
+    """Drop the expired token and open the browser login page."""
+    logger.warning("Token appears expired — clearing and triggering re-auth")
+    secure_session.delete_token()
+    trigger_auth_flow()
+
+
 async def with_auth_recovery(coro):
     """Await a Monarch coroutine, auto-recovering from expired auth.
 
@@ -210,9 +217,7 @@ async def with_auth_recovery(coro):
         return await coro
     except (TransportServerError, LoginFailedException) as exc:
         if is_auth_error(exc):
-            logger.warning("Token appears expired — clearing and triggering re-auth")
-            secure_session.delete_token()
-            trigger_auth_flow()
+            restart_login()
             raise RuntimeError(
                 "Your session has expired. A login page has been opened in "
                 "your browser — please sign in and try again."

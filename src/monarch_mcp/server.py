@@ -25,6 +25,7 @@ from monarch_mcp.bulk import (
     BudgetAmount,
     NonEmptyStr,
     TransactionUpdate,
+    apply_budget_amount,
     apply_transaction_update,
     find_duplicates,
     run_bulk,
@@ -546,6 +547,8 @@ async def update_transaction(
 
     Returns counts plus a ``failures`` list naming each transaction that failed
     and why. The others are still saved, so retry only the failed ones.
+    If the batch stopped early, ``not_attempted`` lists the items never sent and
+    ``message`` says why.
 
     Args:
         updates: One entry per transaction (at most 100, no repeated IDs)
@@ -579,7 +582,8 @@ async def delete_transaction(
 
     Confirm the exact transactions with the user first, then put ALL of them in
     a single call. Returns counts plus a ``failures`` list naming each
-    transaction that could not be deleted and why.
+    transaction that could not be deleted and why. If the batch stopped early,
+    ``not_attempted`` lists the items never sent and ``message`` says why.
 
     Args:
         transaction_ids: IDs of the transactions to delete (at most 100, no repeats)
@@ -1208,6 +1212,8 @@ async def set_budget_amount(
 
     Returns counts plus a ``failures`` list naming each category or group that
     failed and why. The others are still saved, so retry only the failed ones.
+    If the batch stopped early, ``not_attempted`` lists the items never sent and
+    ``message`` says why.
 
     Args:
         budgets: One entry per category or group (at most 100, no repeats)
@@ -1229,9 +1235,7 @@ async def set_budget_amount(
         client = await _get_monarch_client()
         return await run_bulk(
             budgets,
-            lambda budget: client.set_budget_amount(
-                amount=budget.amount, **budget.target(), **shared
-            ),
+            lambda budget: apply_budget_amount(client, budget, **shared),
             lambda budget: budget.target(),
         )
 

@@ -72,3 +72,15 @@ async def test_tag_payload_error_is_a_failure(mcp_write_client, mock_monarch_cli
     result = await _update_one(mcp_write_client, tag_ids=["tag-1"])
 
     assert result["failures"][0]["error"] == "Tag refused"
+
+
+@pytest.mark.parametrize("payload", [None, {"errors": None, "transaction": None}])
+async def test_tags_without_transaction_is_a_failure(
+    mcp_write_client, mock_monarch_client, payload
+):
+    mock_monarch_client.set_transaction_tags.return_value = {"setTransactionTags": payload}
+
+    result = await _update_one(mcp_write_client, tag_ids=["tag-1"])
+
+    assert result["failed"] == 1
+    assert "did not confirm" in result["failures"][0]["error"]

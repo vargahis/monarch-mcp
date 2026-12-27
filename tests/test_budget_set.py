@@ -67,3 +67,31 @@ async def test_failure_names_the_category(mcp_write_client, mock_monarch_client)
     result = await _set(mcp_write_client, [{"category_id": "bad-cat", "amount": 100.0}])
 
     assert result["failures"] == [{"category_id": "bad-cat", "error": "Invalid category"}]
+
+
+@pytest.mark.parametrize(
+    "amount,payload",
+    [(100.0, None), (100.0, {"budgetItem": None}), (0, None)],
+)
+async def test_unsaved_budget_is_a_failure(
+    mcp_write_client, mock_monarch_client, amount, payload
+):
+    mock_monarch_client.set_budget_amount.return_value = {
+        "updateOrCreateBudgetItem": payload
+    }
+
+    result = await _set(mcp_write_client, [{"category_id": "cat-1", "amount": amount}])
+
+    assert (result["succeeded"], result["failed"]) == (0, 1)
+    assert "did not confirm" in result["failures"][0]["error"]
+
+
+async def test_clearing_a_budget_may_return_no_item(mcp_write_client, mock_monarch_client):
+    # Amount 0 removes the budget, so there may be no item left to return.
+    mock_monarch_client.set_budget_amount.return_value = {
+        "updateOrCreateBudgetItem": {"budgetItem": None}
+    }
+
+    result = await _set(mcp_write_client, [{"category_id": "cat-1", "amount": 0}])
+
+    assert result == {"total": 1, "succeeded": 1, "failed": 0}

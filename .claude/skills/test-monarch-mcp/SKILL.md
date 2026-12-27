@@ -297,8 +297,10 @@ The discovery subagent must:
    - `investment_account_id`: the first account whose `type` contains "investment" or "brokerage"
      (case-insensitive). May be null if none found.
 2. Call `mcp__monarch-mcp__get_transactions(limit=5)`.
-   - `test_transaction_id`: the first transaction's ID.
-   - `valid_category_id`: the first transaction's category ID.
+   - `test_transaction_id`: the ID of the first transaction with a non-zero amount and a merchant
+     name (cleanup cannot restore an amount of 0 or an empty merchant). If none of the 5 qualifies,
+     retry with a larger `limit`.
+   - `valid_category_id`: that transaction's category ID.
 3. **Write mode only:** call `mcp__monarch-mcp__get_transaction_details(transaction_id={test_transaction_id})`
    and record `original_values`: `merchant` (or `merchant_name`), `notes`, `amount`, `date`,
    `category_id`, `hide_from_reports`, `needs_review`. These are used to revert the transaction during
@@ -386,6 +388,14 @@ update_transaction(updates = [{
 > "leave unchanged", and `clear_notes=true` clears the field reliably (some clients cannot
 > transmit the empty string that the legacy `notes=""` path requires). (Same for an unlinked
 > goal: pass `clear_goal=true`.)
+
+> **Values the tool rejects:** omit `amount` if the original was 0, and `merchant_name` if the
+> original was null/empty. `update_transaction` rejects the whole call for either one, which would
+> leave every other field unrestored. If a test had changed such a field, report in the summary that
+> it must be restored by hand in Monarch.
+
+After the call, check that `succeeded` is 1. If not, report the transaction ID and `original_values`
+in the summary so the user can restore it.
 
 #### Step 2: Restore the budget
 

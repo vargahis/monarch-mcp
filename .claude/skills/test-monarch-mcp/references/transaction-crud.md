@@ -102,7 +102,8 @@ create_transaction(
 ## Update Tests (12 tests)
 
 `update_transaction` takes a list and returns only counts (`total`, `succeeded`, `failed`), plus
-`failures` when something failed. To check new field values, read the transaction back with
+`failures` when something failed, and `not_attempted` plus `message` when the batch stopped early
+(expired session or time limit). To check new field values, read the transaction back with
 `get_transaction_details`.
 
 Tests 6.5-6.15 use `{test_transaction_id}` from discovery. After all update tests, the original values will be restored during cleanup.

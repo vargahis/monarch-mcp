@@ -133,6 +133,7 @@ Key details:
 - **Credentials are entered in your browser only** — never through Claude Desktop
 - **Token stored in the OS keyring** — persists across restarts, lasts weeks/months
 - **Expired sessions re-authenticate automatically** — the browser login re-triggers on the next tool call
+- **Batches report partial results** — if the session expires or the time limit (35 seconds) is reached partway through a batch, the result lists what failed and what was not attempted, so only those items need a retry
 - **MFA fully supported**
 - **Fallback**: run `python login_setup.py` in a terminal for headless environments
 
