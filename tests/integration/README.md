@@ -37,7 +37,8 @@ If neither is available, the suite skips with an explanatory message.
   transaction / rule after the suite, even if a test crashed.
 - **No mutation of your real data.** Update/stress cases create a throwaway `MCP-Test-` transaction,
   mutate that, and delete it — they never edit your existing transactions, so there is nothing to
-  revert.
+  revert. Budget tests use a throwaway `MCP-Test-` category. The one exception is the recurring-merchant
+  round trip, which restores the merchant it edits.
 - **Your session is protected.** The fixtures neuter `secure_session.delete_token` and
   `trigger_auth_flow` for the duration of the run, so a live `401`/`403`/WAF response can never wipe
   your keyring token or pop a browser login. Worst case is `MCP-Test-` residue, which the next run
@@ -57,6 +58,7 @@ If neither is available, the suite skips with an explanatory message.
 | File | Covers |
 |---|---|
 | `conftest.py` | live fixtures, `_isolate` override, guardrails, `_final_sweep` |
+| `test_budgets_live.py` | set and clear a budget on a throwaway category, group budget rejected when group-level budgeting is off |
 | `test_transactions_live.py` | create/update robustness, batches (partial failure, concurrent renames to one new merchant), invalid date, pagination edges |
 | `test_tags_live.py` | create happy + adversarial names |
 | `test_categories_live.py` | create happy + invalid group |

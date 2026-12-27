@@ -212,7 +212,7 @@ Create a tag called "Business Expenses" in red
 | `get_budgets` | Get budget information | read |
 | `get_cashflow` | Get cashflow analysis | read |
 | `get_cashflow_summary` | Get cashflow summary | read |
-| `set_budget_amount` | Set budgets for one or more categories or category groups in one call | write |
+| `set_budget_amount` | Set budgets for one or more categories or category groups in one call (groups need group-level budgeting turned on in Monarch) | write |
 | **Other** | | |
 | `get_subscription_details` | Get subscription status | read |
 | `get_credit_history` | Get credit score history | read |

@@ -10,7 +10,9 @@ import asyncio
 import logging
 import time
 from collections import Counter
-from typing import Annotated, Any, Awaitable, Callable, Dict, List, Optional, Sequence, TypeVar
+from typing import (
+    Annotated, Any, Awaitable, Callable, Dict, List, Optional, Sequence, Set, TypeVar
+)
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -140,17 +142,17 @@ def raise_for_payload_errors(result: Any, field: str) -> None:
         raise RuntimeError("; ".join(messages))
 
 
-def raise_unless_saved(result: Any, field: str, saved_object: Optional[str] = None) -> None:
+def raise_unless_saved(result: Any, field: str, saved_object: str) -> None:
     """Raise if Monarch refused a change or did not confirm that it was saved.
 
     Args:
         result: The raw response of the mutation.
         field: The mutation field name (e.g. ``updateTransaction``).
-        saved_object: Key of the object the payload must contain, if any.
+        saved_object: Key of the saved object the payload must contain.
     """
     raise_for_payload_errors(result, field)
     payload = result.get(field) if isinstance(result, dict) else None
-    if not payload or (saved_object and not payload.get(saved_object)):
+    if not payload or not payload.get(saved_object):
         raise RuntimeError("Monarch did not confirm the change, so it may not have been saved.")
 
 
@@ -176,15 +178,43 @@ async def apply_transaction_update(client: Any, update: TransactionUpdate) -> No
         ) from exc
 
 
-async def apply_budget_amount(client: Any, budget: BudgetAmount, **shared: Any) -> None:
-    """Set one budget. ``shared`` holds the options common to the whole batch."""
+async def groups_without_budgeting(client: Any, budgets: Sequence[BudgetAmount]) -> Set[str]:
+    """Return the IDs of category groups whose own budget Monarch would ignore.
+
+    Only asks Monarch when ``budgets`` contains a category group.
+    """
+    if all(budget.category_group_id is None for budget in budgets):
+        return set()
+    result = await client.get_budgets()
+    return {
+        group["id"]
+        for group in result.get("categoryGroups") or []
+        if group.get("groupLevelBudgetingEnabled") is False
+    }
+
+
+async def apply_budget_amount(
+    client: Any, budget: BudgetAmount, ignored_groups: Set[str], **shared: Any
+) -> None:
+    """Set one budget.
+
+    Args:
+        client: The Monarch client.
+        budget: The budget to set.
+        ignored_groups: Result of :func:`groups_without_budgeting`.
+        shared: Options common to the whole batch.
+    """
+    if budget.category_group_id in ignored_groups:
+        # Monarch would confirm this budget but keep using the sum of the categories.
+        raise RuntimeError(
+            "This group has group-level budgeting turned off, so its budget is the sum of "
+            "its categories. Set the category budgets instead, or turn on group-level "
+            "budgeting for the group in Monarch."
+        )
     result = await client.set_budget_amount(
         amount=budget.amount, **budget.target(), **shared
     )
-    # Amount 0 clears the budget, which may leave no item to return.
-    raise_unless_saved(
-        result, "updateOrCreateBudgetItem", "budgetItem" if budget.amount else None
-    )
+    raise_unless_saved(result, "updateOrCreateBudgetItem", "budgetItem")
 
 
 def _describe_error(exc: Exception) -> str:

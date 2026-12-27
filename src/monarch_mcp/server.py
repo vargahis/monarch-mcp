@@ -28,6 +28,7 @@ from monarch_mcp.bulk import (
     apply_budget_amount,
     apply_transaction_update,
     find_duplicates,
+    groups_without_budgeting,
     run_bulk,
 )
 from monarch_mcp.transaction_rules import (
@@ -1210,6 +1211,9 @@ async def set_budget_amount(
     {"category_group_id": "20", "amount": 1200}]``. The other arguments apply to
     every budget in the call.
 
+    A group budget only works if group-level budgeting is on for that group in
+    Monarch; otherwise it is reported as failed, so set its categories instead.
+
     Returns counts plus a ``failures`` list naming each category or group that
     failed and why. The others are still saved, so retry only the failed ones.
     If the batch stopped early, ``not_attempted`` lists the items never sent and
@@ -1233,9 +1237,10 @@ async def set_budget_amount(
 
     async def _set_budget_amounts():
         client = await _get_monarch_client()
+        ignored_groups = await groups_without_budgeting(client, budgets)
         return await run_bulk(
             budgets,
-            lambda budget: apply_budget_amount(client, budget, **shared),
+            lambda budget: apply_budget_amount(client, budget, ignored_groups, **shared),
             lambda budget: budget.target(),
         )
 

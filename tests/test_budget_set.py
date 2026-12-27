@@ -12,7 +12,17 @@ async def _set(client, budgets, **shared):
     return json.loads(response.content[0].text)
 
 
+def _groups(**enabled):
+    return {
+        "categoryGroups": [
+            {"id": group_id, "groupLevelBudgetingEnabled": value}
+            for group_id, value in enabled.items()
+        ]
+    }
+
+
 async def test_set_several_budgets(mcp_write_client, mock_monarch_client):
+    mock_monarch_client.get_budgets.return_value = _groups(**{"grp-1": True})
     result = await _set(
         mcp_write_client,
         [
@@ -71,7 +81,7 @@ async def test_failure_names_the_category(mcp_write_client, mock_monarch_client)
 
 @pytest.mark.parametrize(
     "amount,payload",
-    [(100.0, None), (100.0, {"budgetItem": None}), (0, None)],
+    [(100.0, None), (100.0, {"budgetItem": None}), (0, {"budgetItem": None})],
 )
 async def test_unsaved_budget_is_a_failure(
     mcp_write_client, mock_monarch_client, amount, payload
@@ -86,12 +96,30 @@ async def test_unsaved_budget_is_a_failure(
     assert "did not confirm" in result["failures"][0]["error"]
 
 
-async def test_clearing_a_budget_may_return_no_item(mcp_write_client, mock_monarch_client):
-    # Amount 0 removes the budget, so there may be no item left to return.
-    mock_monarch_client.set_budget_amount.return_value = {
-        "updateOrCreateBudgetItem": {"budgetItem": None}
-    }
+async def test_group_without_group_budgeting_is_a_failure(
+    mcp_write_client, mock_monarch_client
+):
+    # Monarch accepts such a budget but ignores it, so sending it would look like success.
+    mock_monarch_client.get_budgets.return_value = _groups(off=False, on=True)
 
-    result = await _set(mcp_write_client, [{"category_id": "cat-1", "amount": 0}])
+    result = await _set(
+        mcp_write_client,
+        [
+            {"category_group_id": "off", "amount": 800},
+            {"category_group_id": "on", "amount": 900},
+            {"category_id": "cat-1", "amount": 5},
+        ],
+    )
 
-    assert result == {"total": 1, "succeeded": 1, "failed": 0}
+    assert (result["succeeded"], result["failed"]) == (2, 1)
+    assert result["failures"][0]["category_group_id"] == "off"
+    assert "group-level budgeting" in result["failures"][0]["error"]
+    sent = [c.kwargs for c in mock_monarch_client.set_budget_amount.call_args_list]
+    assert [c.get("category_group_id") or c["category_id"] for c in sent] == ["on", "cat-1"]
+
+
+async def test_group_settings_not_fetched_for_categories(
+    mcp_write_client, mock_monarch_client
+):
+    await _set(mcp_write_client, [{"category_id": "cat-1", "amount": 5}])
+    mock_monarch_client.get_budgets.assert_not_called()
