@@ -57,7 +57,7 @@ If neither is available, the suite skips with an explanatory message.
 | File | Covers |
 |---|---|
 | `conftest.py` | live fixtures, `_isolate` override, guardrails, `_final_sweep` |
-| `test_transactions_live.py` | create/update robustness, invalid date, pagination edges |
+| `test_transactions_live.py` | create/update robustness, batches (partial failure, concurrent renames to one new merchant), invalid date, pagination edges |
 | `test_tags_live.py` | create happy + adversarial names |
 | `test_categories_live.py` | create happy + invalid group |
 | `test_accounts_live.py` | create/update/delete lifecycle + invalid id |

@@ -7,6 +7,7 @@ to revert.
 # pylint: disable=missing-function-docstring,redefined-outer-name
 
 import json
+import uuid
 
 import pytest
 
@@ -204,6 +205,46 @@ async def test_batch_update_and_delete_with_partial_failure(
                 live_write_client, "delete_transaction", {"transaction_ids": ids}
             )
             assert deleted == {"total": len(ids), "succeeded": len(ids), "failed": 0}
+
+
+# ── batches: concurrent renames to one new merchant ────────────────────
+
+async def test_batch_rename_to_same_new_merchant_creates_one_merchant(
+    live_write_client, call_json, extract_id, checking_account_id, category_id
+):
+    # The first item of a batch runs alone, so it must not be the one that creates
+    # the merchant: the other five then race to create it.
+    new_name = f"MCP-Test-Shared-{uuid.uuid4().hex[:8]}"
+    ids = []
+    try:
+        for i in range(6):
+            txn_id, result = await _create_txn(
+                live_write_client, call_json, extract_id,
+                checking_account_id, category_id,
+                merchant_name=f"MCP-Test-Rename-{i}",
+            )
+            assert txn_id, f"setup failed to create throwaway txn: {result}"
+            ids.append(txn_id)
+
+        updates = [{"transaction_id": ids[0], "notes": "MCP-Test first item"}]
+        updates += [{"transaction_id": i, "merchant_name": new_name} for i in ids[1:]]
+        result = await call_json(live_write_client, "update_transaction", {"updates": updates})
+        assert result == {"total": 6, "succeeded": 6, "failed": 0}
+
+        merchants = []
+        for txn_id in ids[1:]:
+            details = await call_json(
+                live_write_client, "get_transaction_details", {"transaction_id": txn_id}
+            )
+            merchants.append(details["getTransaction"]["merchant"])
+        assert {m["name"] for m in merchants} == {new_name}
+        assert len({m["id"] for m in merchants}) == 1, merchants
+    finally:
+        if ids:
+            deleted = await call_json(
+                live_write_client, "delete_transaction", {"transaction_ids": ids}
+            )
+            assert deleted["succeeded"] == len(ids), deleted
 
 
 # ── live error path: server-side invalid date on create ────────────────
