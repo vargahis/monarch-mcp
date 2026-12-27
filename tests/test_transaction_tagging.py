@@ -2,8 +2,10 @@
 # pylint: disable=missing-function-docstring
 
 import json
+from unittest.mock import patch
 
 import pytest
+from gql.transport.exceptions import TransportServerError
 
 
 async def _update_one(client, **fields):
@@ -84,3 +86,28 @@ async def test_tags_without_transaction_is_a_failure(
 
     assert result["failed"] == 1
     assert "did not confirm" in result["failures"][0]["error"]
+
+
+async def test_session_expiring_before_tags_reports_saved_fields(
+    mcp_write_client, mock_monarch_client
+):
+    mock_monarch_client.set_transaction_tags.side_effect = TransportServerError(
+        "Unauthorized", code=401
+    )
+
+    with patch("monarch_mcp.auth_server.trigger_auth_flow") as login:
+        response = await mcp_write_client.call_tool(
+            "update_transaction",
+            {
+                "updates": [
+                    {"transaction_id": "txn-1", "category_id": "cat-1", "tag_ids": ["tag-1"]},
+                    {"transaction_id": "txn-2", "category_id": "cat-1"},
+                ]
+            },
+        )
+    result = json.loads(response.content[0].text)
+
+    login.assert_called_once()
+    assert "other changes were saved" in result["failures"][0]["error"]
+    assert result["not_attempted"] == [{"transaction_id": "txn-2"}]
+    assert "session has expired" in result["message"]

@@ -1,10 +1,13 @@
 """Tests for set_budget_amount tool."""
 # pylint: disable=missing-function-docstring
 
+import asyncio
 import json
+from unittest.mock import patch
 
 import pytest
 from fastmcp.exceptions import ToolError
+from gql.transport.exceptions import TransportServerError
 
 
 async def _set(client, budgets, **shared):
@@ -123,3 +126,34 @@ async def test_group_settings_not_fetched_for_categories(
 ):
     await _set(mcp_write_client, [{"category_id": "cat-1", "amount": 5}])
     mock_monarch_client.get_budgets.assert_not_called()
+
+
+async def test_failed_group_check_only_fails_the_groups(mcp_write_client, mock_monarch_client):
+    mock_monarch_client.get_budgets.side_effect = asyncio.TimeoutError()
+
+    result = await _set(
+        mcp_write_client,
+        [{"category_id": "cat-1", "amount": 1}, {"category_group_id": "grp-1", "amount": 2}],
+    )
+
+    assert (result["succeeded"], result["failed"]) == (1, 1)
+    assert result["failures"][0]["category_group_id"] == "grp-1"
+    assert "TimeoutError" in result["failures"][0]["error"]
+    mock_monarch_client.set_budget_amount.assert_called_once()
+
+
+async def test_expired_session_in_group_check_opens_login(
+    mcp_write_client, mock_monarch_client
+):
+    mock_monarch_client.get_budgets.side_effect = TransportServerError(
+        "Unauthorized", code=401
+    )
+
+    with patch("monarch_mcp.auth_server.trigger_auth_flow") as login:
+        response = await mcp_write_client.call_tool(
+            "set_budget_amount", {"budgets": [{"category_group_id": "grp-1", "amount": 2}]}
+        )
+
+    login.assert_called_once()
+    assert "session has expired" in response.content[0].text
+    mock_monarch_client.set_budget_amount.assert_not_called()

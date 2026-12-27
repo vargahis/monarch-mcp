@@ -324,6 +324,8 @@ async def test_update_forwards_only_given_fields(
         ({"category_id": ""}, "category_id"),
         ({"merchant_name": ""}, "merchant_name"),
         ({"date": ""}, "date"),
+        ({"merchant_name": "  "}, "merchant_name"),
+        ({"category_id": " "}, "category_id"),
         ({"categoryy_id": "typo"}, "categoryy_id"),
     ],
 )

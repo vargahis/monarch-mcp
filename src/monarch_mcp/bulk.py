@@ -11,10 +11,10 @@ import logging
 import time
 from collections import Counter
 from typing import (
-    Annotated, Any, Awaitable, Callable, Dict, List, Optional, Sequence, Set, TypeVar
+    Annotated, Any, Awaitable, Callable, Dict, List, Optional, Sequence, TypeVar
 )
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from monarch_mcp.auth_server import restart_login
 from monarch_mcp.secure_session import is_auth_error
@@ -30,7 +30,7 @@ MAX_CONCURRENCY = 5
 BATCH_TIME_LIMIT = 35
 
 ItemT = TypeVar("ItemT")
-NonEmptyStr = Annotated[str, Field(min_length=1)]
+NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 # ── Input models ───────────────────────────────────────────────────────
@@ -171,46 +171,59 @@ async def apply_transaction_update(client: Any, update: TransactionUpdate) -> No
         result = await client.set_transaction_tags(update.transaction_id, update.tag_ids)
         raise_unless_saved(result, "setTransactionTags", "transaction")
     except Exception as exc:
-        if not changes or is_auth_error(exc):
+        if not changes:
             raise
         raise RuntimeError(
             f"The other changes were saved, but setting tags failed: {_describe_error(exc)}"
         ) from exc
 
 
-async def groups_without_budgeting(client: Any, budgets: Sequence[BudgetAmount]) -> Set[str]:
-    """Return the IDs of category groups whose own budget Monarch would ignore.
+async def find_blocked_groups(client: Any, budgets: Sequence[BudgetAmount]) -> Dict[str, str]:
+    """Return the category groups that must not be sent, each with the reason.
+
+    Monarch confirms a budget for a group whose group-level budgeting is off,
+    but keeps using the sum of its categories. If the setting cannot be read,
+    every group is blocked, so that category budgets can still be set.
 
     Only asks Monarch when ``budgets`` contains a category group.
     """
-    if all(budget.category_group_id is None for budget in budgets):
-        return set()
-    result = await client.get_budgets()
+    group_ids = [b.category_group_id for b in budgets if b.category_group_id is not None]
+    if not group_ids:
+        return {}
+    try:
+        result = await client.get_budgets()
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        if is_auth_error(exc):
+            raise
+        reason = (
+            "Not sent, because checking whether group-level budgeting is on failed: "
+            f"{_describe_error(exc)}"
+        )
+        return dict.fromkeys(group_ids, reason)
     return {
-        group["id"]
+        group["id"]: (
+            "This group has group-level budgeting turned off, so its budget is the sum of "
+            "its categories. Set the category budgets instead, or turn on group-level "
+            "budgeting for the group in Monarch."
+        )
         for group in result.get("categoryGroups") or []
         if group.get("groupLevelBudgetingEnabled") is False
     }
 
 
 async def apply_budget_amount(
-    client: Any, budget: BudgetAmount, ignored_groups: Set[str], **shared: Any
+    client: Any, budget: BudgetAmount, blocked_groups: Dict[str, str], **shared: Any
 ) -> None:
     """Set one budget.
 
     Args:
         client: The Monarch client.
         budget: The budget to set.
-        ignored_groups: Result of :func:`groups_without_budgeting`.
+        blocked_groups: Result of :func:`find_blocked_groups`.
         shared: Options common to the whole batch.
     """
-    if budget.category_group_id in ignored_groups:
-        # Monarch would confirm this budget but keep using the sum of the categories.
-        raise RuntimeError(
-            "This group has group-level budgeting turned off, so its budget is the sum of "
-            "its categories. Set the category budgets instead, or turn on group-level "
-            "budgeting for the group in Monarch."
-        )
+    if budget.category_group_id in blocked_groups:
+        raise RuntimeError(blocked_groups[budget.category_group_id])
     result = await client.set_budget_amount(
         amount=budget.amount, **budget.target(), **shared
     )
@@ -255,7 +268,10 @@ async def run_bulk(
             await operation(item)
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.error("Bulk item %s failed: %s", describe(item), _describe_error(exc))
-            session_expired = session_expired or is_auth_error(exc)
+            # A partly saved item wraps the auth error to say what was saved.
+            session_expired = (
+                session_expired or is_auth_error(exc) or is_auth_error(exc.__cause__)
+            )
             return exc
         # If the client stops waiting, the log is the only record of what was done.
         logger.info("Bulk item %s succeeded", describe(item))
@@ -268,21 +284,36 @@ async def run_bulk(
             return await _run(item)
 
     first = await _run(items[0])
-    if first is not None and session_expired:
+    if first is not None and is_auth_error(first):
         raise first
     outcomes = [
         first, *await asyncio.gather(*(_run_unless_stopped(item) for item in items[1:]))
     ]
 
+    summary = _summarize([describe(item) for item in items], outcomes)
     if session_expired:
+        summary["message"] = _login_again()
+    return summary
+
+
+def _login_again() -> str:
+    """Open the login page and return the message for the user. Never raises."""
+    try:
         restart_login()
-    return _summarize([describe(item) for item in items], outcomes, session_expired)
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.error("Could not open the login page: %s", _describe_error(exc))
+        page = f"The login page could not be opened ({_describe_error(exc)})."
+    else:
+        page = "A login page has been opened in your browser."
+    return (
+        f"Your session has expired. {page} Sign in, then retry only the items that "
+        "failed or were not attempted."
+    )
 
 
 def _summarize(
     ids: Sequence[Dict[str, str]],
     outcomes: Sequence[Optional[Exception]],
-    session_expired: bool,
 ) -> Dict[str, Any]:
     """Build the tool result; an outcome of ``None`` means the item succeeded."""
     results = list(zip(ids, outcomes))
@@ -301,12 +332,6 @@ def _summarize(
         summary["failures"] = failures
     if not_attempted:
         summary["not_attempted"] = not_attempted
-    if session_expired:
-        summary["message"] = (
-            "Your session has expired. A login page has been opened in your browser — "
-            "please sign in, then retry only the items that failed or were not attempted."
-        )
-    elif not_attempted:
         summary["message"] = (
             "The batch reached its time limit. Call the tool again with only the "
             "items that were not attempted."

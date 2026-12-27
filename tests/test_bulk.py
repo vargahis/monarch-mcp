@@ -264,3 +264,29 @@ async def test_empty_transaction_id_rejected(mcp_write_client, mock_monarch_clie
     with pytest.raises(ToolError):
         await _call(mcp_write_client, "delete_transaction", {"transaction_ids": [""]})
     mock_monarch_client.delete_transaction.assert_not_called()
+
+
+async def test_partial_results_survive_login_page_failure(
+    mcp_write_client, mock_monarch_client
+):
+    mock_monarch_client.delete_transaction.side_effect = [
+        True, TransportServerError("Unauthorized", code=401),
+    ]
+
+    with patch(
+        "monarch_mcp.auth_server.trigger_auth_flow", side_effect=OSError("cannot bind")
+    ):
+        result = json.loads(
+            await _call(
+                mcp_write_client, "delete_transaction", {"transaction_ids": ["a", "b"]}
+            )
+        )
+
+    assert (result["succeeded"], result["failed"]) == (1, 1)
+    assert "could not be opened" in result["message"]
+
+
+async def test_blank_transaction_id_rejected(mcp_write_client, mock_monarch_client):
+    with pytest.raises(ToolError):
+        await _call(mcp_write_client, "delete_transaction", {"transaction_ids": ["  "]})
+    mock_monarch_client.delete_transaction.assert_not_called()

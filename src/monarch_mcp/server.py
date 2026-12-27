@@ -27,8 +27,8 @@ from monarch_mcp.bulk import (
     TransactionUpdate,
     apply_budget_amount,
     apply_transaction_update,
+    find_blocked_groups,
     find_duplicates,
-    groups_without_budgeting,
     run_bulk,
 )
 from monarch_mcp.transaction_rules import (
@@ -1237,10 +1237,10 @@ async def set_budget_amount(
 
     async def _set_budget_amounts():
         client = await _get_monarch_client()
-        ignored_groups = await groups_without_budgeting(client, budgets)
+        blocked_groups = await find_blocked_groups(client, budgets)
         return await run_bulk(
             budgets,
-            lambda budget: apply_budget_amount(client, budget, ignored_groups, **shared),
+            lambda budget: apply_budget_amount(client, budget, blocked_groups, **shared),
             lambda budget: budget.target(),
         )
 

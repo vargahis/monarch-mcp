@@ -13,6 +13,7 @@ from unittest.mock import patch, Mock, MagicMock
 import pytest
 from monarchmoney import RequireMFAException
 
+from monarch_mcp import auth_server
 from monarch_mcp.auth_server import (
     _AuthHandler,
     _AuthState,
@@ -539,3 +540,16 @@ def test_login_failure_does_not_log_email():
         for arg in call[0]
     )
     assert "secret@example.com" not in logged
+
+
+def test_failed_login_page_can_be_opened_again():
+    """A startup failure must not leave the "already running" guard set."""
+    with (
+        patch.object(auth_server.secure_session, "load_token", return_value=None),
+        patch.object(auth_server, "HTTPServer", side_effect=OSError("cannot bind")) as server,
+    ):
+        for _ in range(2):
+            with pytest.raises(OSError):
+                auth_server.trigger_auth_flow()
+
+    assert server.call_count == 2
