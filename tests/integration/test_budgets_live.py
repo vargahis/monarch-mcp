@@ -58,20 +58,3 @@ async def test_set_then_clear_budget(live_write_client, call_json, budget_catego
         assert result == _OK
         planned = await _planned_amount(live_write_client, call_json, budget_category_id)
         assert (planned or 0) == amount
-
-
-async def test_group_budget_rejected_when_group_budgeting_is_off(live_write_client, call_json):
-    groups = (await _get_budgets(live_write_client, call_json))["categoryGroups"]
-    group_id = next(
-        (g["id"] for g in groups if g["groupLevelBudgetingEnabled"] is False), None
-    )
-    if group_id is None:
-        pytest.skip("every category group has group-level budgeting turned on")
-
-    # Amount 0, so nothing visible changes even if the rejection ever stops working.
-    result = await call_json(
-        live_write_client, "set_budget_amount",
-        {"budgets": [{"category_group_id": group_id, "amount": 0}], "start_date": _MONTH},
-    )
-    assert result["failed"] == 1, result
-    assert "group-level budgeting" in result["failures"][0]["error"]

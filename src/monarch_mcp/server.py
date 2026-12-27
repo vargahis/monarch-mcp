@@ -27,7 +27,6 @@ from monarch_mcp.bulk import (
     TransactionUpdate,
     apply_budget_amount,
     apply_transaction_update,
-    find_blocked_groups,
     find_duplicates,
     run_bulk,
 )
@@ -1211,8 +1210,9 @@ async def set_budget_amount(
     {"category_group_id": "20", "amount": 1200}]``. The other arguments apply to
     every budget in the call.
 
-    A group budget only works if group-level budgeting is on for that group in
-    Monarch; otherwise it is reported as failed, so set its categories instead.
+    A group budget only takes effect if group-level budgeting is on for that group
+    in Monarch (``groupLevelBudgetingEnabled`` in ``get_budgets``). Otherwise Monarch
+    accepts it but ignores it, so set the budgets of its categories instead.
 
     Returns counts plus a ``failures`` list naming each category or group that
     failed and why. The others are still saved, so retry only the failed ones.
@@ -1237,10 +1237,9 @@ async def set_budget_amount(
 
     async def _set_budget_amounts():
         client = await _get_monarch_client()
-        blocked_groups = await find_blocked_groups(client, budgets)
         return await run_bulk(
             budgets,
-            lambda budget: apply_budget_amount(client, budget, blocked_groups, **shared),
+            lambda budget: apply_budget_amount(client, budget, **shared),
             lambda budget: budget.target(),
         )
 

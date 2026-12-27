@@ -178,52 +178,8 @@ async def apply_transaction_update(client: Any, update: TransactionUpdate) -> No
         ) from exc
 
 
-async def find_blocked_groups(client: Any, budgets: Sequence[BudgetAmount]) -> Dict[str, str]:
-    """Return the category groups that must not be sent, each with the reason.
-
-    Monarch confirms a budget for a group whose group-level budgeting is off,
-    but keeps using the sum of its categories. If the setting cannot be read,
-    every group is blocked, so that category budgets can still be set.
-
-    Only asks Monarch when ``budgets`` contains a category group.
-    """
-    group_ids = [b.category_group_id for b in budgets if b.category_group_id is not None]
-    if not group_ids:
-        return {}
-    try:
-        result = await client.get_budgets()
-    except Exception as exc:  # pylint: disable=broad-exception-caught
-        if is_auth_error(exc):
-            raise
-        reason = (
-            "Not sent, because checking whether group-level budgeting is on failed: "
-            f"{_describe_error(exc)}"
-        )
-        return dict.fromkeys(group_ids, reason)
-    return {
-        group["id"]: (
-            "This group has group-level budgeting turned off, so its budget is the sum of "
-            "its categories. Set the category budgets instead, or turn on group-level "
-            "budgeting for the group in Monarch."
-        )
-        for group in result.get("categoryGroups") or []
-        if group.get("groupLevelBudgetingEnabled") is False
-    }
-
-
-async def apply_budget_amount(
-    client: Any, budget: BudgetAmount, blocked_groups: Dict[str, str], **shared: Any
-) -> None:
-    """Set one budget.
-
-    Args:
-        client: The Monarch client.
-        budget: The budget to set.
-        blocked_groups: Result of :func:`find_blocked_groups`.
-        shared: Options common to the whole batch.
-    """
-    if budget.category_group_id in blocked_groups:
-        raise RuntimeError(blocked_groups[budget.category_group_id])
+async def apply_budget_amount(client: Any, budget: BudgetAmount, **shared: Any) -> None:
+    """Set one budget. ``shared`` holds the options common to the whole batch."""
     result = await client.set_budget_amount(
         amount=budget.amount, **budget.target(), **shared
     )
