@@ -7,7 +7,7 @@ A Model Context Protocol (MCP) server for integrating with the Monarch Money per
 
 - **Secure by design** — browser-based login, token stored in OS keychain (never in config files or env vars)
 - **Safe by default** — read-only mode prevents accidental changes; write tools require explicit opt-in
-- **Comprehensive** — 44 tools covering accounts, transactions, splits, budgets, cashflow, tags, categories, transaction rules, recurring merchants, and credit history
+- **Comprehensive** — 43 tools covering accounts, transactions, splits, budgets, cashflow, tags, categories, transaction rules, recurring merchants, and credit history
 - **Easy to install** — Claude Desktop extension (`.mcpb`), `uvx`, or `pip`
 
 **Two operating modes:**
@@ -133,6 +133,7 @@ Key details:
 - **Credentials are entered in your browser only** — never through Claude Desktop
 - **Token stored in the OS keyring** — persists across restarts, lasts weeks/months
 - **Expired sessions re-authenticate automatically** — the browser login re-triggers on the next tool call
+- **Batches report partial results** — if the session expires or the time limit (35 seconds) is reached partway through a batch, the result lists what failed and what was not attempted, so only those items need a retry
 - **MFA fully supported**
 - **Fallback**: run `python login_setup.py` in a terminal for headless environments
 
@@ -189,15 +190,14 @@ Create a tag called "Business Expenses" in red
 | `get_recurring_transactions` | Get recurring transactions | read |
 | `find_merchant_id_by_name` | Search recent transactions for a merchant and return distinct IDs | read |
 | `create_transaction` | Create new transaction | write |
-| `update_transaction` | Update existing transaction (clear notes with `clear_notes`, unlink goal with `clear_goal`) | write |
-| `delete_transaction` | Delete a transaction | write |
+| `update_transaction` | Update one or more transactions in one call, each with its own changes (category, merchant, notes, tags…); clear notes with `clear_notes`, unlink goal with `clear_goal` | write |
+| `delete_transaction` | Permanently delete one or more transactions in one call | write |
 | `update_transaction_splits` | Create/modify/delete splits | write |
 | `update_recurring_merchant` | Mark/unmark a merchant as recurring, update its frequency/amount, or deactivate it — `is_recurring` is required on every call (requires `--enable-write`) | write |
 | **Tags** | | |
 | `get_transaction_tags` | Get all tags | read |
 | `create_transaction_tag` | Create new tag | write |
 | `delete_transaction_tag` | Delete a tag | write |
-| `set_transaction_tags` | Set tags on a transaction | write |
 | **Categories** | | |
 | `get_transaction_categories` | Get all categories | read |
 | `get_transaction_category_groups` | Get category groups | read |
@@ -212,7 +212,7 @@ Create a tag called "Business Expenses" in red
 | `get_budgets` | Get budget information | read |
 | `get_cashflow` | Get cashflow analysis | read |
 | `get_cashflow_summary` | Get cashflow summary | read |
-| `set_budget_amount` | Set budget for category | write |
+| `set_budget_amount` | Set budgets for one or more categories or category groups in one call | write |
 | **Other** | | |
 | `get_subscription_details` | Get subscription status | read |
 | `get_credit_history` | Get credit score history | read |

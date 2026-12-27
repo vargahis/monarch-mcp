@@ -1,6 +1,6 @@
 ---
 name: test-monarch-mcp
-description: Systematically test Monarch Money MCP tools in read-only mode (27 tools, 58 tests) or write-enabled mode (all 44 tools, 110 tests). Account-agnostic (discovers IDs at runtime) and self-cleaning (deletes everything it creates in write mode). Batches each phase into a subagent so large tool payloads stay out of the orchestrator's context.
+description: Systematically test Monarch Money MCP tools in read-only mode (27 tools, 58 tests) or write-enabled mode (all 43 tools, 111 tests). Account-agnostic (discovers IDs at runtime) and self-cleaning (deletes everything it creates in write mode). Batches each phase into a subagent so large tool payloads stay out of the orchestrator's context.
 user_invocable: true
 ---
 
@@ -30,7 +30,7 @@ This test suite supports two modes, auto-detected at startup:
 
 - **Read-only mode** (default): Tests 27 read-only tools (58 tests). Write-dependent tests are
   skipped. No data is created, modified, or deleted.
-- **Write-enabled mode** (`--enable-write`): Tests all 44 tools (110 tests). Creates, modifies, and
+- **Write-enabled mode** (`--enable-write`): Tests all 43 tools (111 tests). Creates, modifies, and
   deletes data on your live Monarch account. Self-cleaning.
 
 ---
@@ -144,7 +144,7 @@ The state file is `mcp-test-state.json` in the project root.
    - "Clean up and start fresh?"
    - "Clean up only?"
 4. **Found with `status: "cleanup_needed"`** → Dispatch the cleanup subagent with the stored IDs and
-   `original_values`, then delete the state file.
+   `original_values` and `original_budget`, then delete the state file.
 5. **Found with `status: "completed"`** → Show previous results summary, ask: "Run again?" If yes,
    delete state file and start fresh.
 
@@ -170,7 +170,8 @@ The state file is `mcp-test-state.json` in the project root.
       "category_id": "",
       "hide_from_reports": false,
       "needs_review": false
-    }
+    },
+    "original_budget": { "category_id": "", "month": "", "amount": 0 }
   },
   "created_resources": {
     "transactions": [],
@@ -180,7 +181,7 @@ The state file is `mcp-test-state.json` in the project root.
   },
   "results": {},
   "summary": {
-    "total": 110,
+    "total": 111,
     "passed": 0,
     "failed": 0,
     "skipped": 0
@@ -188,13 +189,14 @@ The state file is `mcp-test-state.json` in the project root.
 }
 ```
 
-In **read-only mode**, `summary.total` is `58` and `original_values` is omitted (no mutations happen).
-In **write-enabled mode**, `summary.total` is `110`.
+In **read-only mode**, `summary.total` is `58`, and `original_values` and `original_budget` are omitted
+(no mutations happen).
+In **write-enabled mode**, `summary.total` is `111`.
 
 ### Update Cadence
 
 - **Write** the state file after the discovery subagent returns (discovery IDs and, in write mode,
-  `original_values` are now logged; `status: "in_progress"`, `last_completed_phase: 0`).
+  `original_values` and `original_budget` are now logged; `status: "in_progress"`, `last_completed_phase: 0`).
 - **After each phase subagent returns:** merge its reported `created_resources` into the state file,
   append its `results`, bump `last_completed_phase`, and update `summary` counts.
 - Set `status: "completed"` after the cleanup subagent succeeds, then **delete** the state file.
@@ -240,10 +242,10 @@ approval**:
 
 **Server is running in read-only mode (27 tools).**
 
-I'll run 58 read-only tests and skip 52 write tests. No data will be created, modified, or deleted on
+I'll run 58 read-only tests and skip 53 write tests. No data will be created, modified, or deleted on
 your Monarch account.
 
-To test all 110 tests, disable `monarch-money-read-only` and enable `monarch-money` in `.mcp.json`,
+To test all 111 tests, disable `monarch-money-read-only` and enable `monarch-money` in `.mcp.json`,
 then restart.
 
 **Proceed with read-only tests?**
@@ -254,9 +256,9 @@ then restart.
 
 ---
 
-**WARNING: Server is running in read-write mode (all 44 tools).**
+**WARNING: Server is running in read-write mode (all 43 tools).**
 
-I'll run all 110 tests. This will **create, modify, and delete** data on your **live Monarch Money
+I'll run all 111 tests. This will **create, modify, and delete** data on your **live Monarch Money
 account**:
 
 - It **creates and deletes** transactions, tags, categories, and accounts.
@@ -295,13 +297,21 @@ The discovery subagent must:
    - `investment_account_id`: the first account whose `type` contains "investment" or "brokerage"
      (case-insensitive). May be null if none found.
 2. Call `mcp__monarch-mcp__get_transactions(limit=5)`.
-   - `test_transaction_id`: the first transaction's ID.
-   - `valid_category_id`: the first transaction's category ID.
+   - `test_transaction_id`: the ID of the first transaction with a non-zero amount and a merchant
+     name (cleanup cannot restore an amount of 0 or an empty merchant). If none of the 5 qualifies,
+     retry with a larger `limit`.
+   - `valid_category_id`: that transaction's category ID.
 3. **Write mode only:** call `mcp__monarch-mcp__get_transaction_details(transaction_id={test_transaction_id})`
    and record `original_values`: `merchant` (or `merchant_name`), `notes`, `amount`, `date`,
    `category_id`, `hide_from_reports`, `needs_review`. These are used to revert the transaction during
    cleanup.
-4. Return only:
+4. **Write mode only:** call `mcp__monarch-mcp__get_budgets(start_date=<first day of this month>,
+   end_date=<last day of this month>)`. In `budgetData.monthlyAmountsByCategory`, find
+   `{valid_category_id}` (or, if absent, the first category listed) and record `original_budget`: its
+   `category_id`, `month` (YYYY-MM-DD) and `amount` (`plannedCashFlowAmount`, exactly as returned).
+   Set `original_budget` to null if no category has a numeric amount. It is used to restore the budget
+   that test 4.9 changes.
+5. Return only:
 
 ```json
 {
@@ -309,7 +319,8 @@ The discovery subagent must:
   "investment_account_id": "..." ,
   "test_transaction_id": "...",
   "valid_category_id": "...",
-  "original_values": { "...": "... (write mode only)" }
+  "original_values": { "...": "... (write mode only)" },
+  "original_budget": { "category_id": "...", "month": "...", "amount": 0 }
 }
 ```
 
@@ -353,22 +364,23 @@ in the state file, then delete `mcp-test-state.json`.
 ### Write mode
 
 **This phase ALWAYS runs**, even if earlier phases failed or were skipped. Dispatch a **cleanup
-subagent**, passing it `test_transaction_id`, `original_values`, and the merged `created_resources`
+subagent**, passing it `test_transaction_id`, `original_values`, `original_budget`, and the merged `created_resources`
 lists. The cleanup subagent must perform all steps below and return a compact summary.
 
-#### Step 1: Revert the test transaction
+#### Step 1: Revert the test transaction and remove its tags
 
 ```
-update_transaction(
-  transaction_id    = {test_transaction_id},
-  merchant_name     = {original_values.merchant},
-  notes             = {original_values.notes},
-  amount            = {original_values.amount},
-  date              = {original_values.date},
-  category_id       = {original_values.category_id},
-  hide_from_reports = {original_values.hide_from_reports},
-  needs_review      = {original_values.needs_review}
-)
+update_transaction(updates = [{
+  transaction_id:    {test_transaction_id},
+  merchant_name:     {original_values.merchant},
+  notes:             {original_values.notes},
+  amount:            {original_values.amount},
+  date:              {original_values.date},
+  category_id:       {original_values.category_id},
+  hide_from_reports: {original_values.hide_from_reports},
+  needs_review:      {original_values.needs_review},
+  tag_ids:           []
+}])
 ```
 
 > **Clearing notes:** if `original_values.notes` was null/empty, omit `notes` from the
@@ -377,16 +389,31 @@ update_transaction(
 > transmit the empty string that the legacy `notes=""` path requires). (Same for an unlinked
 > goal: pass `clear_goal=true`.)
 
-#### Step 2: Remove tags from the test transaction
+> **Values the tool rejects:** omit `amount` if the original was 0, and `merchant_name` if the
+> original was null/empty. `update_transaction` rejects the whole call for either one, which would
+> leave every other field unrestored. If a test had changed such a field, report in the summary that
+> it must be restored by hand in Monarch.
+
+After the call, check that `succeeded` is 1. If not, report the transaction ID and `original_values`
+in the summary so the user can restore it.
+
+#### Step 2: Restore the budget
+
+Test 4.9 restores the budget itself. Repeat it here in case that phase was interrupted (skip if
+`original_budget` is null):
 
 ```
-set_transaction_tags(transaction_id = {test_transaction_id}, tag_ids = [])
+set_budget_amount(
+  budgets    = [{category_id: {original_budget.category_id}, amount: {original_budget.amount}}],
+  start_date = {original_budget.month}
+)
 ```
 
 #### Step 3: Delete tracked resources
 
 For each ID in the merged `created_resources`, delete it (continue on failure, log each):
-`delete_transaction`, `delete_transaction_tag`, `delete_transaction_category`, `delete_account`.
+`delete_transaction` (all transaction IDs in one call), `delete_transaction_tag`,
+`delete_transaction_category`, `delete_account`.
 
 #### Step 4: Name-prefix straggler sweep (backstop)
 
@@ -397,7 +424,7 @@ Catch anything a subagent created but failed to report or delete. The distinctiv
 - `get_transaction_rules()` → delete every rule whose criteria value contains `mcp-test`
   (case-insensitive). Rule IDs aren't returned by `create_transaction_rule`, so they are discovered
   here.
-- `get_transactions(search="MCP-Test")` → delete every returned transaction **except**
+- `get_transactions(search="MCP-Test")` → delete, in one call, every returned transaction **except**
   `{test_transaction_id}` (a pre-existing transaction — never delete it; Step 1 already reverted its
   merchant. This guard protects the user's real transaction if Step 1 ever failed).
 - `get_transaction_categories()` → delete every category whose name starts with `MCP-Test-`.
@@ -408,7 +435,7 @@ Continue on failure; log each deletion.
 #### Step 5: Verify
 
 Re-query `get_transaction_tags()` and `get_transaction_rules()`; confirm no `MCP-Test-` / `mcp-test`
-residue. Report any remaining items so the orchestrator can warn the user.
+residue. Confirm with `get_budgets` that the budget matches `original_budget`. Report any remaining items so the orchestrator can warn the user.
 
 #### Step 6: Return
 
@@ -450,7 +477,7 @@ subagent returns.
 ║ Phase 14 — Recurring Merch:   1/1  PASS          ║
 ╠══════════════════════════════════════════════════╣
 ║ TOTAL: 58 passed, 0 failed, 0 skipped           ║
-║ Write tests skipped: 52 (server in read-only)    ║
+║ Write tests skipped: 53 (server in read-only)    ║
 ╚══════════════════════════════════════════════════╝
 ```
 
@@ -465,7 +492,7 @@ subagent returns.
 ║ Phase 3  — Transaction Reads: 9/9  PASS          ║
 ║ Phase 4  — Budgets/Cashflow:  10/10 PASS         ║
 ║ Phase 5  — Tag CRUD:          5/5  PASS          ║
-║ Phase 6  — Transaction CRUD:  16/16 PASS         ║
+║ Phase 6  — Transaction CRUD:  17/17 PASS         ║
 ║ Phase 7  — Tagging:           4/4  PASS          ║
 ║ Phase 8  — Categories:        9/9  PASS          ║
 ║ Phase 9  — Details/Splits:    7/7  PASS          ║
@@ -475,7 +502,7 @@ subagent returns.
 ║ Phase 13 — Transaction Rules: 10/10 PASS         ║
 ║ Phase 14 — Recurring Merch:   5/5  PASS          ║
 ╠══════════════════════════════════════════════════╣
-║ TOTAL: 110 passed, 0 failed, 0 skipped          ║
+║ TOTAL: 111 passed, 0 failed, 0 skipped          ║
 ╚══════════════════════════════════════════════════╝
 ```
 
@@ -515,6 +542,7 @@ into the reference-file test bodies):
 | `{investment_account_id}` | `discovery.investment_account_id` |
 | `{test_transaction_id}` | `discovery.test_transaction_id` |
 | `{valid_category_id}` | `discovery.valid_category_id` |
+| `{original_budget}` | `discovery.original_budget` (write mode only; may be null) |
 | `{created_tag_id}` | ID returned from the phase's most recent `create_transaction_tag` call (tracked inside the subagent) |
 | `{created_txn_id}` | ID returned from the phase's most recent `create_transaction` call (tracked inside the subagent) |
 | `{recurring_merchant_id}` | `merchant_id` returned by `find_merchant_id_by_name` in Phase 14.1 (tracked inside the subagent) |

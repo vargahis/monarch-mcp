@@ -193,6 +193,13 @@ def _run_sync(coro):
         loop.close()
 
 
+def restart_login() -> None:
+    """Drop the expired token and open the browser login page."""
+    logger.warning("Token appears expired — clearing and triggering re-auth")
+    secure_session.delete_token()
+    trigger_auth_flow()
+
+
 async def with_auth_recovery(coro):
     """Await a Monarch coroutine, auto-recovering from expired auth.
 
@@ -210,9 +217,7 @@ async def with_auth_recovery(coro):
         return await coro
     except (TransportServerError, LoginFailedException) as exc:
         if is_auth_error(exc):
-            logger.warning("Token appears expired — clearing and triggering re-auth")
-            secure_session.delete_token()
-            trigger_auth_flow()
+            restart_login()
             raise RuntimeError(
                 "Your session has expired. A login page has been opened in "
                 "your browser — please sign in and try again."
@@ -460,6 +465,46 @@ def _validate_token(token: str) -> bool | None:
         return None
 
 
+def _start_auth_server() -> int:
+    """Serve the login page from a daemon thread and return its port."""
+    port = _find_free_port()
+    state = _AuthState()
+
+    # Create a handler class that carries our state and expected port
+    handler_class = type(
+        "_BoundAuthHandler",
+        (_AuthHandler,),
+        {"auth_state": state, "expected_port": port},
+    )
+
+    server = HTTPServer(("127.0.0.1", port), handler_class)
+    server.timeout = 1  # unblock handle_request() every second to check state
+
+    def _serve():
+        start = time.time()
+        logger.info("Auth server listening on http://127.0.0.1:%d", port)
+        try:
+            while not state.completed:
+                server.handle_request()
+                if time.time() - start > _AUTH_TIMEOUT:
+                    logger.warning(
+                        "Auth server timed out after %d seconds — shutting down",
+                        _AUTH_TIMEOUT,
+                    )
+                    break
+            server.server_close()
+            if state.completed:
+                logger.info("Auth server stopped — authentication complete")
+        finally:
+            state.clear_secrets()
+            with _auth_lock:
+                _auth_guard["active"] = False
+
+    thread = threading.Thread(target=_serve, daemon=True, name="monarch-auth-server")
+    thread.start()
+    return port
+
+
 def trigger_auth_flow() -> None:
     """Check for existing credentials; if absent, open a browser login page.
 
@@ -496,42 +541,13 @@ def trigger_auth_flow() -> None:
 
         _auth_guard["active"] = True
 
-    # Spin up the auth server (outside the lock — no need to hold it)
-    port = _find_free_port()
-    state = _AuthState()
-
-    # Create a handler class that carries our state and expected port
-    handler_class = type(
-        "_BoundAuthHandler",
-        (_AuthHandler,),
-        {"auth_state": state, "expected_port": port},
-    )
-
-    server = HTTPServer(("127.0.0.1", port), handler_class)
-    server.timeout = 1  # unblock handle_request() every second to check state
-
-    def _serve():
-        start = time.time()
-        logger.info("Auth server listening on http://127.0.0.1:%d", port)
-        try:
-            while not state.completed:
-                server.handle_request()
-                if time.time() - start > _AUTH_TIMEOUT:
-                    logger.warning(
-                        "Auth server timed out after %d seconds — shutting down",
-                        _AUTH_TIMEOUT,
-                    )
-                    break
-            server.server_close()
-            if state.completed:
-                logger.info("Auth server stopped — authentication complete")
-        finally:
-            state.clear_secrets()
-            with _auth_lock:
-                _auth_guard["active"] = False
-
-    thread = threading.Thread(target=_serve, daemon=True, name="monarch-auth-server")
-    thread.start()
+    try:
+        port = _start_auth_server()
+    except Exception:
+        # Otherwise every later attempt would be skipped as "already running".
+        with _auth_lock:
+            _auth_guard["active"] = False
+        raise
 
     url = f"http://127.0.0.1:{port}"
     logger.info("Opening browser for Monarch Money login: %s", url)

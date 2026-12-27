@@ -7,6 +7,7 @@ to revert.
 # pylint: disable=missing-function-docstring,redefined-outer-name
 
 import json
+import uuid
 
 import pytest
 
@@ -46,9 +47,9 @@ async def test_create_transaction_happy_path_and_cleanup(
         assert "MCP-Test-Coffee-Shop" in json.dumps(details)
     finally:
         deleted = await call_json(
-            live_write_client, "delete_transaction", {"transaction_id": txn_id}
+            live_write_client, "delete_transaction", {"transaction_ids": [txn_id]}
         )
-        assert deleted == {"deleted": True, "transaction_id": txn_id}
+        assert deleted == {"total": 1, "succeeded": 1, "failed": 0}
 
 
 # ── robustness: adversarial create inputs ──────────────────────────────
@@ -80,7 +81,7 @@ async def test_create_transaction_adversarial_input_is_graceful(
     created_id = extract_id(data) if data is not None else None
     if created_id:
         await live_write_client.call_tool(
-            "delete_transaction", {"transaction_id": created_id}
+            "delete_transaction", {"transaction_ids": [created_id]}
         )
     else:
         assert (isinstance(data, dict) and "error" in data) or text.startswith("Error "), \
@@ -105,7 +106,7 @@ async def test_update_transaction_adversarial_input_is_graceful(
     )
     assert txn_id, f"setup failed to create throwaway txn: {result}"
     try:
-        args = {"transaction_id": txn_id, **update_args_fn()}
+        args = {"updates": [{"transaction_id": txn_id, **update_args_fn()}]}
         text = await call_text(live_write_client, "update_transaction", args)
         # Monarch's WAF may 403 on <script>; both success and a clean error are OK.
         assert "Traceback" not in text, text[:300]
@@ -114,7 +115,7 @@ async def test_update_transaction_adversarial_input_is_graceful(
             f"expected JSON or graceful error, got: {text[:300]}"
     finally:
         await live_write_client.call_tool(
-            "delete_transaction", {"transaction_id": txn_id}
+            "delete_transaction", {"transaction_ids": [txn_id]}
         )
 
 
@@ -138,7 +139,7 @@ async def test_update_transaction_clear_notes_flag_clears_live(
 
         await call_json(
             live_write_client, "update_transaction",
-            {"transaction_id": txn_id, "clear_notes": True},
+            {"updates": [{"transaction_id": txn_id, "clear_notes": True}]},
         )
 
         after = await call_json(
@@ -148,8 +149,102 @@ async def test_update_transaction_clear_notes_flag_clears_live(
             f"clear_notes did not clear the note: {json.dumps(after)[:300]}"
     finally:
         await live_write_client.call_tool(
-            "delete_transaction", {"transaction_id": txn_id}
+            "delete_transaction", {"transaction_ids": [txn_id]}
         )
+
+
+# ── batches: different changes per transaction, partial failure ────────
+
+def _category_and_tag_ids(details):
+    """Pull the category id and tag ids out of get_transaction_details."""
+    txn = details["getTransaction"]
+    return txn["category"]["id"], {tag["id"] for tag in txn.get("tags") or []}
+
+
+async def test_batch_update_and_delete_with_partial_failure(
+    live_write_client, call_json, extract_id,
+    checking_account_id, category_id, second_category_id, tag_id,
+):
+    bad_id = "invalid-id-000000000000"
+    ids = []
+    try:
+        for i in range(3):
+            txn_id, result = await _create_txn(
+                live_write_client, call_json, extract_id,
+                checking_account_id, category_id,
+                merchant_name=f"MCP-Test-Batch-{i}",
+            )
+            assert txn_id, f"setup failed to create throwaway txn: {result}"
+            ids.append(txn_id)
+
+        result = await call_json(
+            live_write_client, "update_transaction",
+            {"updates": [
+                {"transaction_id": ids[0], "category_id": second_category_id},
+                {"transaction_id": bad_id, "category_id": category_id},
+                {"transaction_id": ids[1], "category_id": category_id, "tag_ids": [tag_id]},
+                {"transaction_id": ids[2], "tag_ids": [tag_id]},
+            ]},
+        )
+        assert (result["total"], result["succeeded"], result["failed"]) == (4, 3, 1), result
+        assert result["failures"][0]["transaction_id"] == bad_id
+
+        expected = [
+            (second_category_id, set()),
+            (category_id, {tag_id}),
+            (category_id, {tag_id}),
+        ]
+        for txn_id, want in zip(ids, expected):
+            details = await call_json(
+                live_write_client, "get_transaction_details", {"transaction_id": txn_id}
+            )
+            assert _category_and_tag_ids(details) == want
+    finally:
+        if ids:
+            deleted = await call_json(
+                live_write_client, "delete_transaction", {"transaction_ids": ids}
+            )
+            assert deleted == {"total": len(ids), "succeeded": len(ids), "failed": 0}
+
+
+# ── batches: concurrent renames to one new merchant ────────────────────
+
+async def test_batch_rename_to_same_new_merchant_creates_one_merchant(
+    live_write_client, call_json, extract_id, checking_account_id, category_id
+):
+    # The first item of a batch runs alone, so it must not be the one that creates
+    # the merchant: the other five then race to create it.
+    new_name = f"MCP-Test-Shared-{uuid.uuid4().hex[:8]}"
+    ids = []
+    try:
+        for i in range(6):
+            txn_id, result = await _create_txn(
+                live_write_client, call_json, extract_id,
+                checking_account_id, category_id,
+                merchant_name=f"MCP-Test-Rename-{i}",
+            )
+            assert txn_id, f"setup failed to create throwaway txn: {result}"
+            ids.append(txn_id)
+
+        updates = [{"transaction_id": ids[0], "notes": "MCP-Test first item"}]
+        updates += [{"transaction_id": i, "merchant_name": new_name} for i in ids[1:]]
+        result = await call_json(live_write_client, "update_transaction", {"updates": updates})
+        assert result == {"total": 6, "succeeded": 6, "failed": 0}
+
+        merchants = []
+        for txn_id in ids[1:]:
+            details = await call_json(
+                live_write_client, "get_transaction_details", {"transaction_id": txn_id}
+            )
+            merchants.append(details["getTransaction"]["merchant"])
+        assert {m["name"] for m in merchants} == {new_name}
+        assert len({m["id"] for m in merchants}) == 1, merchants
+    finally:
+        if ids:
+            deleted = await call_json(
+                live_write_client, "delete_transaction", {"transaction_ids": ids}
+            )
+            assert deleted["succeeded"] == len(ids), deleted
 
 
 # ── live error path: server-side invalid date on create ────────────────
@@ -173,7 +268,7 @@ async def test_create_transaction_invalid_date_is_graceful(
     if created_id:
         # If the API unexpectedly accepted it, don't leave residue.
         await live_write_client.call_tool(
-            "delete_transaction", {"transaction_id": created_id}
+            "delete_transaction", {"transaction_ids": [created_id]}
         )
         pytest.fail("expected invalid date to be rejected, but a transaction was created")
     assert (isinstance(data, dict) and "error" in data) or text.startswith("Error "), text[:300]

@@ -129,18 +129,32 @@ get_cashflow(start_date = "2030-01-01", end_date = "2030-12-31")
 
 ## Test 4.9 — set_budget_amount: with category_id
 
-Pick a `category_id` from discovery (or use `{valid_category_id}`).
+This changes a **real** budget, so it must be put back. Use `{original_budget}` from discovery
+(`category_id`, `month`, `amount`). If it is null, mark this test `SKIP`: never change a budget whose
+original amount is unknown.
 
-**Tool call:**
+**Tool call** (the new amount is the original plus 1):
 ```
-set_budget_amount(amount=500.0, category_id={valid_category_id})
+set_budget_amount(
+  budgets    = [{category_id: {original_budget.category_id}, amount: {original_budget.amount} + 1}],
+  start_date = {original_budget.month}
+)
 ```
 
-**Expected:** Success response.
+**Expected:** Success counts.
 
-**Validation:** Response is a dict/structured object (not an error string).
+**Validation:** `total` = 1, `succeeded` = 1, `failed` = 0. Reading the month back with `get_budgets`
+shows the new `plannedCashFlowAmount` for the category.
 
-**Cleanup:** None.
+**Cleanup (required, even if validation failed):** Restore the original amount, then read it back to
+confirm. An amount of 0 clears the budget.
+```
+set_budget_amount(
+  budgets    = [{category_id: {original_budget.category_id}, amount: {original_budget.amount}}],
+  start_date = {original_budget.month}
+)
+```
+If the restore fails, report the test as `FAIL` with the original amount in `detail`.
 
 ---
 
@@ -148,11 +162,11 @@ set_budget_amount(amount=500.0, category_id={valid_category_id})
 
 **Tool call:**
 ```
-set_budget_amount(amount=100.0, category_id="cat-1", category_group_id="grp-1")
+set_budget_amount(budgets=[{amount: 100.0, category_id: "cat-1", category_group_id: "grp-1"}])
 ```
 
-**Expected:** JSON with `error` key about providing exactly one.
+**Expected:** A validation error about providing exactly one.
 
-**Validation:** Response contains "error" key with "exactly one" (case-insensitive).
+**Validation:** Response is an error containing "exactly one" (case-insensitive).
 
 **Cleanup:** None.

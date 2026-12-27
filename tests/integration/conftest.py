@@ -255,8 +255,10 @@ async def _sweep(client):
             await client.call_tool("delete_transaction_tag", {"tag_id": tag["id"]})
 
     txns = await _call_json(client, "get_transactions", {"search": "MCP-Test", "limit": 100})
-    for txn in txns:
-        await client.call_tool("delete_transaction", {"transaction_id": txn["id"]})
+    if txns:
+        await client.call_tool(
+            "delete_transaction", {"transaction_ids": [txn["id"] for txn in txns]}
+        )
 
     cats = await _call_json(client, "get_transaction_categories")
     for cat in cats:

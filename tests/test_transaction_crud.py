@@ -1,8 +1,13 @@
-"""Phase 6: Transaction CRUD tests (25 tests)."""
+"""Phase 6: Transaction CRUD tests.
+
+Batch behaviour (partial failure, concurrency, auth) is covered in test_bulk.py.
+"""
 # pylint: disable=missing-function-docstring
 
 import json
 
+import pytest
+from fastmcp.exceptions import ToolError
 from gql.transport.exceptions import TransportServerError
 
 
@@ -25,7 +30,7 @@ def _api_txn(**overrides):
 
 
 # ===================================================================
-# CREATE (9 tests)
+# CREATE
 # ===================================================================
 
 
@@ -252,220 +257,103 @@ async def test_create_default_update_balance(mcp_write_client, mock_monarch_clie
 
 
 # ===================================================================
-# UPDATE (17 tests)
+# UPDATE
 # ===================================================================
 
+_OK = {"total": 1, "succeeded": 1, "failed": 0}
 
-async def test_update_notes(mcp_write_client, mock_monarch_client):
-    mock_monarch_client.update_transaction.return_value = {"id": "txn-1", "notes": "Updated note"}
 
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction", {"transaction_id": "txn-1", "notes": "Updated note"}
-        )).content[0].text
+async def _update_one(client, **fields):
+    """Call update_transaction with a list of one; return the parsed result."""
+    response = await client.call_tool(
+        "update_transaction", {"updates": [{"transaction_id": "txn-1", **fields}]}
     )
-
-    assert result["notes"] == "Updated note"
-    call_kwargs = mock_monarch_client.update_transaction.call_args[1]
-    assert call_kwargs["notes"] == "Updated note"
-    assert call_kwargs["transaction_id"] == "txn-1"
+    return json.loads(response.content[0].text)
 
 
-async def test_update_clear_notes_with_empty_string(mcp_write_client, mock_monarch_client):
-    # Passing "" must be forwarded (not dropped) so the underlying API clears the
-    # field. null/omitted means "leave unchanged" — see test_update_noop.
-    mock_monarch_client.update_transaction.return_value = {"id": "txn-1", "notes": ""}
+@pytest.mark.parametrize(
+    "fields,forwarded",
+    [
+        ({"notes": "Updated note"}, {"notes": "Updated note"}),
+        ({"notes": "N" * 5000}, {"notes": "N" * 5000}),
+        # "" must be forwarded (not dropped) so the API clears the field.
+        ({"notes": ""}, {"notes": ""}),
+        # The client-friendly way to clear: no empty string needed.
+        ({"clear_notes": True}, {"notes": ""}),
+        # Redundant agreement (both mean "clear"), not a conflict.
+        ({"notes": "", "clear_notes": True}, {"notes": ""}),
+        ({"goal_id": "goal-42"}, {"goal_id": "goal-42"}),
+        ({"clear_goal": True}, {"goal_id": ""}),
+        ({"amount": -99.99}, {"amount": -99.99}),
+        ({"merchant_name": "New Name"}, {"merchant_name": "New Name"}),
+        ({"date": "2025-06-15"}, {"date": "2025-06-15"}),
+        ({"hide_from_reports": True}, {"hide_from_reports": True}),
+        ({"needs_review": False}, {"needs_review": False}),
+        ({"category_id": "cat-2"}, {"category_id": "cat-2"}),
+        # null means "leave unchanged", so it is not forwarded.
+        ({"category_id": "cat-2", "notes": None}, {"category_id": "cat-2"}),
+        (
+            {"amount": -25.0, "notes": "multi", "date": "2025-02-01"},
+            {"amount": -25.0, "notes": "multi", "date": "2025-02-01"},
+        ),
+    ],
+)
+async def test_update_forwards_only_given_fields(
+    mcp_write_client, mock_monarch_client, fields, forwarded
+):
+    result = await _update_one(mcp_write_client, **fields)
 
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction", {"transaction_id": "txn-1", "notes": ""}
-        )).content[0].text
+    assert result == _OK
+    mock_monarch_client.update_transaction.assert_called_once_with(
+        transaction_id="txn-1", **forwarded
     )
-
-    assert result["notes"] == ""
-    call_kwargs = mock_monarch_client.update_transaction.call_args[1]
-    assert call_kwargs["notes"] == ""
+    mock_monarch_client.set_transaction_tags.assert_not_called()
 
 
-async def test_update_clear_notes_with_flag(mcp_write_client, mock_monarch_client):
-    # clear_notes=true is the client-friendly way to clear notes (no empty string
-    # needed): the flag must be forwarded to the underlying API as notes="".
-    mock_monarch_client.update_transaction.return_value = {"id": "txn-1", "notes": ""}
-
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction", {"transaction_id": "txn-1", "clear_notes": True}
-        )).content[0].text
-    )
-
-    assert result["notes"] == ""
-    call_kwargs = mock_monarch_client.update_transaction.call_args[1]
-    assert call_kwargs["notes"] == ""
-
-
-async def test_update_clear_notes_flag_conflict(mcp_write_client, mock_monarch_client):
-    # Setting notes and clearing them at once is contradictory — reject loudly
-    # rather than silently picking one.
-    result = json.loads(
-        (await mcp_write_client.call_tool(
+@pytest.mark.parametrize(
+    "fields,message",
+    [
+        ({"notes": "keep", "clear_notes": True}, "not both"),
+        ({"goal_id": "goal-42", "clear_goal": True}, "not both"),
+        ({}, "at least one"),
+        ({"notes": None}, "at least one"),
+        ({"clear_notes": False}, "at least one"),
+        # Monarch or the library silently ignores these, so accepting them
+        # would report a success that changed nothing.
+        ({"amount": 0}, "amount"),
+        ({"category_id": ""}, "category_id"),
+        ({"merchant_name": ""}, "merchant_name"),
+        ({"date": ""}, "date"),
+        ({"merchant_name": "  "}, "merchant_name"),
+        ({"category_id": " "}, "category_id"),
+        ({"categoryy_id": "typo"}, "categoryy_id"),
+    ],
+)
+async def test_update_rejects_invalid_item(
+    mcp_write_client, mock_monarch_client, fields, message
+):
+    # The valid first item must not be written either.
+    with pytest.raises(ToolError, match=message):
+        await mcp_write_client.call_tool(
             "update_transaction",
-            {"transaction_id": "txn-1", "notes": "keep", "clear_notes": True},
-        )).content[0].text
-    )
-
-    assert "error" in result
+            {
+                "updates": [
+                    {"transaction_id": "txn-ok", "notes": "fine"},
+                    {"transaction_id": "txn-1", **fields},
+                ]
+            },
+        )
     mock_monarch_client.update_transaction.assert_not_called()
 
 
-async def test_update_clear_notes_flag_with_empty_string_ok(mcp_write_client, mock_monarch_client):
-    # clear_notes=true alongside notes="" is redundant agreement (both mean "clear"),
-    # not a conflict — it must succeed and clear the notes.
-    mock_monarch_client.update_transaction.return_value = {"id": "txn-1", "notes": ""}
-
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction",
-            {"transaction_id": "txn-1", "notes": "", "clear_notes": True},
-        )).content[0].text
-    )
-
-    assert result["notes"] == ""
-    call_kwargs = mock_monarch_client.update_transaction.call_args[1]
-    assert call_kwargs["notes"] == ""
-
-
-async def test_update_noop(mcp_write_client, mock_monarch_client):
-    mock_monarch_client.update_transaction.return_value = {"id": "txn-1"}
-
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction", {"transaction_id": "txn-1"}
-        )).content[0].text
-    )
-
-    assert result["id"] == "txn-1"
-    call_kwargs = mock_monarch_client.update_transaction.call_args[1]
-    assert call_kwargs == {"transaction_id": "txn-1"}
-
-
-async def test_update_amount(mcp_write_client, mock_monarch_client):
-    mock_monarch_client.update_transaction.return_value = {"id": "txn-1", "amount": -99.99}
-
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction", {"transaction_id": "txn-1", "amount": -99.99}
-        )).content[0].text
-    )
-
-    assert result["amount"] == -99.99
-
-
-async def test_update_merchant(mcp_write_client, mock_monarch_client):
-    mock_monarch_client.update_transaction.return_value = {
-        "id": "txn-1",
-        "merchant": {"name": "New Name"},
-    }
-
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction",
-            {"transaction_id": "txn-1", "merchant_name": "New Name"},
-        )).content[0].text
-    )
-
-    assert result["merchant"]["name"] == "New Name"
-
-
-async def test_update_date(mcp_write_client, mock_monarch_client):
-    mock_monarch_client.update_transaction.return_value = {"id": "txn-1", "date": "2025-06-15"}
-
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction", {"transaction_id": "txn-1", "date": "2025-06-15"}
-        )).content[0].text
-    )
-
-    assert result["date"] == "2025-06-15"
-
-
-async def test_update_hide_from_reports(mcp_write_client, mock_monarch_client):
-    mock_monarch_client.update_transaction.return_value = {
-        "id": "txn-1",
-        "hideFromReports": True,
-    }
-
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction",
-            {"transaction_id": "txn-1", "hide_from_reports": True},
-        )).content[0].text
-    )
-
-    assert result["hideFromReports"] is True
-    call_kwargs = mock_monarch_client.update_transaction.call_args[1]
-    assert call_kwargs["hide_from_reports"] is True
-
-
-async def test_update_needs_review(mcp_write_client, mock_monarch_client):
-    mock_monarch_client.update_transaction.return_value = {
-        "id": "txn-1",
-        "needsReview": False,
-    }
-
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction",
-            {"transaction_id": "txn-1", "needs_review": False},
-        )).content[0].text
-    )
-
-    assert result["needsReview"] is False
-
-
-async def test_update_multi_field(mcp_write_client, mock_monarch_client):
-    mock_monarch_client.update_transaction.return_value = {
-        "id": "txn-1",
-        "amount": -25.0,
-        "notes": "multi",
-        "date": "2025-02-01",
-    }
-
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction",
-            {
-                "transaction_id": "txn-1",
-                "amount": -25.0,
-                "notes": "multi",
-                "date": "2025-02-01",
-            },
-        )).content[0].text
-    )
-
-    assert result["amount"] == -25.0
-    assert result["notes"] == "multi"
-    call_kwargs = mock_monarch_client.update_transaction.call_args[1]
-    assert call_kwargs["amount"] == -25.0
-    assert call_kwargs["notes"] == "multi"
-    assert call_kwargs["date"] == "2025-02-01"
-
-
-async def test_update_category(mcp_write_client, mock_monarch_client):
-    mock_monarch_client.update_transaction.return_value = {
-        "id": "txn-1",
-        "category": {"id": "cat-2", "name": "Groceries"},
-    }
-
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction",
-            {"transaction_id": "txn-1", "category_id": "cat-2"},
-        )).content[0].text
-    )
-
-    assert result["category"]["name"] == "Groceries"
-    call_kwargs = mock_monarch_client.update_transaction.call_args[1]
-    assert call_kwargs["category_id"] == "cat-2"
+async def test_update_old_single_item_arguments_rejected(
+    mcp_write_client, mock_monarch_client
+):
+    with pytest.raises(ToolError, match="updates"):
+        await mcp_write_client.call_tool(
+            "update_transaction", {"transaction_id": "txn-1", "notes": "x"}
+        )
+    mock_monarch_client.update_transaction.assert_not_called()
 
 
 async def test_update_invalid_id(mcp_write_client, mock_monarch_client):
@@ -473,38 +361,12 @@ async def test_update_invalid_id(mcp_write_client, mock_monarch_client):
         "Transaction not found"
     )
 
-    result = (await mcp_write_client.call_tool(
-        "update_transaction", {"transaction_id": "bad-id", "notes": "x"}
-    )).content[0].text
+    result = await _update_one(mcp_write_client, notes="x")
 
-    assert "Error" in result
-    assert "Transaction not found" in result
-
-
-async def test_update_invalid_date(mcp_write_client, mock_monarch_client):
-    mock_monarch_client.update_transaction.side_effect = Exception("Invalid date")
-
-    result = (await mcp_write_client.call_tool(
-        "update_transaction", {"transaction_id": "txn-1", "date": "nope"}
-    )).content[0].text
-
-    assert "Error" in result
-
-
-async def test_update_long_notes(mcp_write_client, mock_monarch_client):
-    long_note = "N" * 5000
-    mock_monarch_client.update_transaction.return_value = {
-        "id": "txn-1",
-        "notes": long_note,
-    }
-
-    result = json.loads(
-        (await mcp_write_client.call_tool(
-            "update_transaction", {"transaction_id": "txn-1", "notes": long_note}
-        )).content[0].text
-    )
-
-    assert len(result["notes"]) == 5000
+    assert result["failed"] == 1
+    assert result["failures"] == [
+        {"transaction_id": "txn-1", "error": "Transaction not found"}
+    ]
 
 
 async def test_update_html_xss_merchant(mcp_write_client, mock_monarch_client):
@@ -513,37 +375,31 @@ async def test_update_html_xss_merchant(mcp_write_client, mock_monarch_client):
     cause.headers = {"content-type": "text/html"}
     exc = TransportServerError("Forbidden", code=403)
     exc.__cause__ = cause
-
     mock_monarch_client.update_transaction.side_effect = exc
 
-    result = (await mcp_write_client.call_tool(
-        "update_transaction",
-        {
-            "transaction_id": "txn-1",
-            "merchant_name": "<script>alert('xss')</script>",
-        },
-    )).content[0].text
+    result = await _update_one(
+        mcp_write_client, merchant_name="<script>alert('xss')</script>"
+    )
 
-    # WAF 403 is NOT treated as auth error — just passed through as tool error
-    assert "Error" in result
+    # WAF 403 is NOT treated as auth error — just reported as that item's failure
+    assert "Forbidden" in result["failures"][0]["error"]
 
 
 # ===================================================================
-# DELETE (3 tests)
+# DELETE
 # ===================================================================
 
 
 async def test_delete_happy(mcp_write_client, mock_monarch_client):
-    mock_monarch_client.delete_transaction.return_value = None
+    mock_monarch_client.delete_transaction.return_value = True
 
     result = json.loads(
         (await mcp_write_client.call_tool(
-            "delete_transaction", {"transaction_id": "txn-1"}
+            "delete_transaction", {"transaction_ids": ["txn-1"]}
         )).content[0].text
     )
 
-    assert result["deleted"] is True
-    assert result["transaction_id"] == "txn-1"
+    assert result == _OK
     mock_monarch_client.delete_transaction.assert_called_once_with("txn-1")
 
 
@@ -552,21 +408,12 @@ async def test_delete_invalid_id(mcp_write_client, mock_monarch_client):
         "Transaction not found"
     )
 
-    result = (await mcp_write_client.call_tool(
-        "delete_transaction", {"transaction_id": "bad-id"}
-    )).content[0].text
-
-    assert "Error" in result
-    assert "Transaction not found" in result
-
-
-async def test_delete_already_deleted(mcp_write_client, mock_monarch_client):
-    mock_monarch_client.delete_transaction.side_effect = Exception(
-        "Transaction does not exist"
+    result = json.loads(
+        (await mcp_write_client.call_tool(
+            "delete_transaction", {"transaction_ids": ["bad-id"]}
+        )).content[0].text
     )
 
-    result = (await mcp_write_client.call_tool(
-        "delete_transaction", {"transaction_id": "txn-gone"}
-    )).content[0].text
-
-    assert "Error" in result
+    assert result["failures"] == [
+        {"transaction_id": "bad-id", "error": "Transaction not found"}
+    ]
